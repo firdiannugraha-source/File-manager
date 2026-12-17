@@ -1,5 +1,6 @@
 package com.firdian.winfilemanager
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -11,6 +12,7 @@ import android.provider.Settings
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -20,6 +22,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -82,8 +85,24 @@ data class PinnedItem(
     val label: String,
     val icon: ImageVector,
     val iconTint: Color,
-    val dir: File
+    val dir: File,
+    val isDefault: Boolean = false
 )
+
+private const val PREFS_NAME = "win_file_manager_prefs"
+private const val KEY_CUSTOM_PINS = "custom_pinned_paths"
+
+fun loadCustomPinnedPaths(context: Context): List<String> {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val raw = prefs.getString(KEY_CUSTOM_PINS, "") ?: ""
+    if (raw.isBlank()) return emptyList()
+    return raw.split("\n").filter { it.isNotBlank() }
+}
+
+fun saveCustomPinnedPaths(context: Context, paths: List<String>) {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    prefs.edit().putString(KEY_CUSTOM_PINS, paths.distinct().joinToString("\n")).apply()
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -110,11 +129,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/**
- * Helper: membedakan klik Mouse vs sentuhan Touchscreen.
- * - Touch: 1x tap langsung jalankan onOpen (tidak perlu double tap)
- * - Mouse: 1x klik jalankan onSelect, 2x klik jalankan onOpen
- */
 fun Modifier.adaptiveItemPointer(
     onPointerTypeDetected: (PointerType) -> Unit
 ): Modifier = this.pointerInput(Unit) {
@@ -135,6 +149,7 @@ fun TabletFilesApp(
     onToggleTheme: () -> Unit
 ) {
     val context = LocalContext.current
+    val activity = context as? Activity
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val rootDir = remember { Environment.getExternalStorageDirectory() }
@@ -151,7 +166,10 @@ fun TabletFilesApp(
     var showSearchBarCompact by remember { mutableStateOf(false) }
     var sortOption by remember { mutableStateOf(SortOption.NAME_ASC) }
 
-    // State Multi-Select & Kotak Blok (Marquee Selection - khusus Mouse)
+    // State Custom Pinned Folders (disimpan permanen di SharedPreferences)
+    var customPinnedPaths by remember { mutableStateOf(loadCustomPinnedPaths(context)) }
+
+    // State Multi-Select & Kotak Blok (khusus Mouse)
     var selectedFiles by remember { mutableStateOf<Set<File>>(emptySet()) }
     val itemBounds = remember { mutableStateMapOf<File, Rect>() }
     var isDraggingBox by remember { mutableStateOf(false) }
@@ -159,9 +177,10 @@ fun TabletFilesApp(
     var dragCurrentInRoot by remember { mutableStateOf(Offset.Zero) }
     var containerOffsetInRoot by remember { mutableStateOf(Offset.Zero) }
 
-    // State Menu Klik Kanan Area Kosong
+    // State Menu Klik Kanan Area Kosong & Dialog Keluar
     var showBgMenu by remember { mutableStateOf(false) }
     var showSortSubmenu by remember { mutableStateOf(false) }
+    var showExitDialog by remember { mutableStateOf(false) }
 
     // State Clipboard & Dialog
     var clipboard by remember { mutableStateOf<FileClipboard?>(null) }
@@ -182,15 +201,54 @@ fun TabletFilesApp(
     val accentBlue = Color(0xFF0067C0)
     val selectedBg = if (isDarkMode) Color(0xFF004578) else Color(0xFFE3F2FD)
 
-    val pinnedItems = remember {
+    val defaultPinnedItems = remember {
         listOf(
-            PinnedItem("Internal", Icons.Rounded.PhoneAndroid, Color(0xFF00A2ED), rootDir),
-            PinnedItem("Downloads", Icons.Rounded.Download, Color(0xFF26A69A), File(rootDir, "Download")),
-            PinnedItem("Documents", Icons.Rounded.Description, Color(0xFF5C6BC0), File(rootDir, "Documents")),
-            PinnedItem("Pictures", Icons.Rounded.Image, Color(0xFF0288D1), File(rootDir, "Pictures")),
-            PinnedItem("Music", Icons.Rounded.MusicNote, Color(0xFFE65100), File(rootDir, "Music")),
-            PinnedItem("Videos", Icons.Rounded.VideoLibrary, Color(0xFF7B1FA2), File(rootDir, "Movies"))
+            PinnedItem("Internal", Icons.Rounded.PhoneAndroid, Color(0xFF00A2ED), rootDir, isDefault = true),
+            PinnedItem("Downloads", Icons.Rounded.Download, Color(0xFF26A69A), File(rootDir, "Download"), isDefault = true),
+            PinnedItem("Documents", Icons.Rounded.Description, Color(0xFF5C6BC0), File(rootDir, "Documents"), isDefault = true),
+            PinnedItem("Pictures", Icons.Rounded.Image, Color(0xFF0288D1), File(rootDir, "Pictures"), isDefault = true),
+            PinnedItem("Music", Icons.Rounded.MusicNote, Color(0xFFE65100), File(rootDir, "Music"), isDefault = true),
+            PinnedItem("Videos", Icons.Rounded.VideoLibrary, Color(0xFF7B1FA2), File(rootDir, "Movies"), isDefault = true)
         )
+    }
+
+    val pinnedItems = remember(customPinnedPaths) {
+        val defaultPaths = defaultPinnedItems.map { it.dir.absolutePath }.toSet()
+        val customs = customPinnedPaths
+            .filter { it !in defaultPaths }
+            .map { path ->
+                val f = File(path)
+                PinnedItem(
+                    label = f.name.ifEmpty { path },
+                    icon = Icons.Rounded.Folder,
+                    iconTint = Color(0xFFFFCA28),
+                    dir = f,
+                    isDefault = false
+                )
+            }
+        defaultPinnedItems + customs
+    }
+
+    fun isFolderPinned(dir: File): Boolean {
+        return pinnedItems.any { it.dir.absolutePath == dir.absolutePath }
+    }
+
+    fun togglePinFolder(dir: File) {
+        val defaultPaths = defaultPinnedItems.map { it.dir.absolutePath }.toSet()
+        if (dir.absolutePath in defaultPaths) {
+            Toast.makeText(context, "Folder bawaan tidak dapat di-unpin", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val path = dir.absolutePath
+        if (path in customPinnedPaths) {
+            customPinnedPaths = customPinnedPaths.filter { it != path }
+            saveCustomPinnedPaths(context, customPinnedPaths)
+            Toast.makeText(context, "Dihapus dari Quick access: ${dir.name}", Toast.LENGTH_SHORT).show()
+        } else {
+            customPinnedPaths = customPinnedPaths + path
+            saveCustomPinnedPaths(context, customPinnedPaths)
+            Toast.makeText(context, "Disematkan ke Quick access: ${dir.name}", Toast.LENGTH_SHORT).show()
+        }
     }
 
     fun updateActiveTab(isHome: Boolean, dir: File) {
@@ -201,6 +259,29 @@ fun TabletFilesApp(
         showSearchBarCompact = false
         selectedFiles = emptySet()
         itemBounds.clear()
+    }
+
+    // ===== BACK HANDLER HP (Navigasi Mundur + Peringatan Keluar) =====
+    BackHandler(enabled = true) {
+        when {
+            drawerState.isOpen -> {
+                scope.launch { drawerState.close() }
+            }
+            selectedFiles.isNotEmpty() -> {
+                selectedFiles = emptySet()
+            }
+            !activeTab.isHome -> {
+                val parent = activeTab.dir.parentFile
+                if (parent != null && parent.absolutePath.startsWith(rootDir.absolutePath)) {
+                    updateActiveTab(false, parent)
+                } else {
+                    updateActiveTab(true, rootDir)
+                }
+            }
+            else -> {
+                showExitDialog = true
+            }
+        }
     }
 
     fun pasteClipboard() {
@@ -602,7 +683,7 @@ fun TabletFilesApp(
                     }
                 }
 
-                // 3. BODY UTAMA (1 PANEL DI PORTRAIT, 2 PANEL DI LANDSCAPE)
+                // 3. BODY UTAMA
                 Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     if (!isCompact) {
                         Box(modifier = Modifier.width(210.dp).fillMaxHeight()) {
@@ -610,7 +691,7 @@ fun TabletFilesApp(
                         }
                     }
 
-                    // --- PANEL KONTEN KANAN (DRAG BOX DI-TANGKAP DI PointerEventPass.Initial) ---
+                    // --- PANEL KONTEN KANAN ---
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -625,7 +706,6 @@ fun TabletFilesApp(
                                             requireUnconsumed = false,
                                             pass = PointerEventPass.Initial
                                         )
-                                        // Hanya aktif jika menggunakan MOUSE dan tombol kiri ditahan
                                         if (down.type == PointerType.Mouse && currentEvent.buttons.isPrimaryPressed) {
                                             val startRoot = down.position + containerOffsetInRoot
                                             var startedDragging = false
@@ -668,6 +748,7 @@ fun TabletFilesApp(
                                 }
                             }
                     ) {
+                        val bgInteractionSource = remember { MutableInteractionSource() }
                         Surface(
                             color = windowBg,
                             shape = if (isCompact) RoundedCornerShape(0.dp) else RoundedCornerShape(topStart = 12.dp),
@@ -685,7 +766,11 @@ fun TabletFilesApp(
                                         }
                                     }
                                 }
-                                .clickable { selectedFiles = emptySet() }
+                                // Tanpa animasi ripple gelap saat area kosong disentuh / di-scroll
+                                .clickable(
+                                    interactionSource = bgInteractionSource,
+                                    indication = null
+                                ) { selectedFiles = emptySet() }
                         ) {
                             Column(modifier = Modifier.fillMaxSize()) {
                                 // Clipboard Bar
@@ -790,8 +875,14 @@ fun TabletFilesApp(
                                                             onOpen = {
                                                                 if (!item.dir.exists()) item.dir.mkdirs()
                                                                 updateActiveTab(false, item.dir)
-                                                            }
+                                                            },
+                                                            onUnpin = if (!item.isDefault) { { togglePinFolder(item.dir) } } else null
                                                         )
+                                                    }
+                                                    if (rowItems.size < columns) {
+                                                        repeat(columns - rowItems.size) {
+                                                            Spacer(modifier = Modifier.weight(1f))
+                                                        }
                                                     }
                                                 }
                                             }
@@ -947,6 +1038,7 @@ fun TabletFilesApp(
                                                 FileItemGrid(
                                                     file = file,
                                                     isSelected = isSelected,
+                                                    isPinned = file.isDirectory && isFolderPinned(file),
                                                     cardBg = if (isSelected) selectedBg else cardBg,
                                                     borderColor = if (isSelected) accentBlue else borderColor,
                                                     onBoundsChanged = { rect -> itemBounds[file] = rect },
@@ -958,6 +1050,7 @@ fun TabletFilesApp(
                                                     onContextTrigger = {
                                                         if (file !in selectedFiles) selectedFiles = setOf(file)
                                                     },
+                                                    onTogglePin = { togglePinFolder(file) },
                                                     onRename = { fileToRename = file; renameText = file.name },
                                                     onCopy = {
                                                         val targets = if (selectedFiles.size > 1 && file in selectedFiles) selectedFiles.toList() else listOf(file)
@@ -985,6 +1078,7 @@ fun TabletFilesApp(
                                                 FileItemRow(
                                                     file = file,
                                                     isSelected = isSelected,
+                                                    isPinned = file.isDirectory && isFolderPinned(file),
                                                     cardBg = if (isSelected) selectedBg else cardBg,
                                                     borderColor = if (isSelected) accentBlue else borderColor,
                                                     onBoundsChanged = { rect -> itemBounds[file] = rect },
@@ -996,6 +1090,7 @@ fun TabletFilesApp(
                                                     onContextTrigger = {
                                                         if (file !in selectedFiles) selectedFiles = setOf(file)
                                                     },
+                                                    onTogglePin = { togglePinFolder(file) },
                                                     onRename = { fileToRename = file; renameText = file.name },
                                                     onCopy = {
                                                         val targets = if (selectedFiles.size > 1 && file in selectedFiles) selectedFiles.toList() else listOf(file)
@@ -1146,6 +1241,24 @@ fun TabletFilesApp(
         } else {
             MainScaffoldBody()
         }
+    }
+
+    // Dialog Konfirmasi Keluar Aplikasi
+    if (showExitDialog) {
+        AlertDialog(
+            onDismissRequest = { showExitDialog = false },
+            title = { Text("Keluar dari aplikasi?") },
+            text = { Text("Apakah Anda yakin ingin menutup aplikasi?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showExitDialog = false
+                    activity?.finish()
+                }) { Text("Keluar", color = Color(0xFFE53935)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExitDialog = false }) { Text("Batal") }
+            }
+        )
     }
 
     // Dialog Buat Folder Baru
@@ -1363,38 +1476,76 @@ fun QuickAccessCard(
     borderColor: Color,
     modifier: Modifier = Modifier,
     onSelect: () -> Unit,
-    onOpen: () -> Unit
+    onOpen: () -> Unit,
+    onUnpin: (() -> Unit)? = null
 ) {
     var pointerType by remember { mutableStateOf(PointerType.Touch) }
+    var menuExpanded by remember { mutableStateOf(false) }
 
-    Surface(
-        color = cardBg,
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
-        modifier = modifier
-            .height(90.dp)
-            .adaptiveItemPointer { pointerType = it }
-            .combinedClickable(
-                onClick = {
-                    if (pointerType == PointerType.Mouse) onSelect() else onOpen()
-                },
-                onDoubleClick = onOpen
-            )
-    ) {
-        Box(modifier = Modifier.fillMaxSize().padding(10.dp)) {
-            Icon(
-                Icons.Rounded.PushPin,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
-                modifier = Modifier.size(14.dp).align(Alignment.TopEnd)
-            )
-            Column(
-                modifier = Modifier.align(Alignment.Center),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Icon(item.icon, contentDescription = null, tint = item.iconTint, modifier = Modifier.size(30.dp))
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(text = item.label, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+    Box(modifier = modifier) {
+        Surface(
+            color = cardBg,
+            shape = RoundedCornerShape(8.dp),
+            border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(90.dp)
+                .adaptiveItemPointer { pointerType = it }
+                .pointerInput(onUnpin) {
+                    if (onUnpin != null) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                if (event.buttons.isSecondaryPressed) {
+                                    menuExpanded = true
+                                }
+                            }
+                        }
+                    }
+                }
+                .combinedClickable(
+                    onClick = {
+                        if (pointerType == PointerType.Mouse) onSelect() else onOpen()
+                    },
+                    onDoubleClick = onOpen,
+                    onLongClick = {
+                        if (onUnpin != null) menuExpanded = true
+                    }
+                )
+        ) {
+            Box(modifier = Modifier.fillMaxSize().padding(10.dp)) {
+                Icon(
+                    Icons.Rounded.PushPin,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
+                    modifier = Modifier.size(14.dp).align(Alignment.TopEnd)
+                )
+                Column(
+                    modifier = Modifier.align(Alignment.Center),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(item.icon, contentDescription = null, tint = item.iconTint, modifier = Modifier.size(30.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = item.label,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        if (onUnpin != null) {
+            DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                DropdownMenuItem(
+                    text = { Text("Open") },
+                    onClick = { menuExpanded = false; onOpen() }
+                )
+                DropdownMenuItem(
+                    text = { Text("Unpin from Quick access") },
+                    onClick = { menuExpanded = false; onUnpin() }
+                )
             }
         }
     }
@@ -1405,12 +1556,14 @@ fun QuickAccessCard(
 fun FileItemRow(
     file: File,
     isSelected: Boolean,
+    isPinned: Boolean,
     cardBg: Color,
     borderColor: Color,
     onBoundsChanged: (Rect) -> Unit,
     onSelect: () -> Unit,
     onOpen: () -> Unit,
     onContextTrigger: () -> Unit,
+    onTogglePin: () -> Unit,
     onRename: () -> Unit,
     onCopy: () -> Unit,
     onMove: () -> Unit,
@@ -1480,6 +1633,12 @@ fun FileItemRow(
                 }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                     DropdownMenuItem(text = { Text("Open") }, onClick = { menuExpanded = false; onOpen() })
+                    if (file.isDirectory) {
+                        DropdownMenuItem(
+                            text = { Text(if (isPinned) "Unpin from Quick access" else "Pin to Quick access") },
+                            onClick = { menuExpanded = false; onTogglePin() }
+                        )
+                    }
                     DropdownMenuItem(text = { Text("Rename") }, onClick = { menuExpanded = false; onRename() })
                     DropdownMenuItem(text = { Text("Copy") }, onClick = { menuExpanded = false; onCopy() })
                     DropdownMenuItem(text = { Text("Move") }, onClick = { menuExpanded = false; onMove() })
@@ -1495,12 +1654,14 @@ fun FileItemRow(
 fun FileItemGrid(
     file: File,
     isSelected: Boolean,
+    isPinned: Boolean,
     cardBg: Color,
     borderColor: Color,
     onBoundsChanged: (Rect) -> Unit,
     onSelect: () -> Unit,
     onOpen: () -> Unit,
     onContextTrigger: () -> Unit,
+    onTogglePin: () -> Unit,
     onRename: () -> Unit,
     onCopy: () -> Unit,
     onMove: () -> Unit,
@@ -1555,6 +1716,12 @@ fun FileItemGrid(
                     }
                     DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                         DropdownMenuItem(text = { Text("Open") }, onClick = { menuExpanded = false; onOpen() })
+                        if (file.isDirectory) {
+                            DropdownMenuItem(
+                                text = { Text(if (isPinned) "Unpin from Quick access" else "Pin to Quick access") },
+                                onClick = { menuExpanded = false; onTogglePin() }
+                            )
+                        }
                         DropdownMenuItem(text = { Text("Rename") }, onClick = { menuExpanded = false; onRename() })
                         DropdownMenuItem(text = { Text("Copy") }, onClick = { menuExpanded = false; onCopy() })
                         DropdownMenuItem(text = { Text("Move") }, onClick = { menuExpanded = false; onMove() })

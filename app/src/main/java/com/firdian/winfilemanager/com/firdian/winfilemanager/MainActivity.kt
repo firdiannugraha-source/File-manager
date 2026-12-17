@@ -73,12 +73,9 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -91,8 +88,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import androidx.core.content.FileProvider
 import com.firdian.winfilemanager.ui.theme.WinFileManagerTheme
 import com.github.junrar.Archive
@@ -1866,10 +1861,8 @@ fun TabletFilesApp(
                         }
 
                         if (draggingFiles.isNotEmpty()) {
-                            val localPos: Offset = dragPointerInRoot - containerOffsetInRoot
-                            val badgeX = (localPos.x + 14f).roundToInt()
-                            val badgeY = (localPos.y - 28f).roundToInt()
-                            Surface(color = accentBlue, shape = RoundedCornerShape(8.dp), shadowElevation = 6.dp, modifier = Modifier.offset { IntOffset(badgeX, badgeY) }) {
+                            val localPos = dragPointerInRoot - containerOffsetInRoot
+                            Surface(color = accentBlue, shape = RoundedCornerShape(8.dp), shadowElevation = 6.dp, modifier = Modifier.offset { IntOffset(localPos.x.roundToInt() + 14, localPos.y.roundToInt() - 28) }) {
                                 Text(if (hoveredDropFolder != null) "Move → ${hoveredDropFolder!!.name}" else "Drag ${draggingFiles.size} item", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
                             }
                         }
@@ -2231,7 +2224,7 @@ fun TabletFilesApp(
             title = { Column { Text(archive.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(when { isLoadingArchive -> "Membaca isi arsip..."; archiveNeedsPassword -> "Memerlukan password"; else -> "${archiveEntries.size} item ditemukan" }, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)) } },
             text = {
                 if (isLoadingArchive) Box(modifier = Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                else if (archiveEntries.isEmpty()) Column(modifier = Modifier.fillMaxWidth().height(110.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Alignment.Center) { Text(if (archiveNeedsPassword) "Arsip terkunci password atau password salah." else "Arsip kosong atau format RAR5 belum didukung.", fontSize = 12.sp); if (archiveNeedsPassword) { Spacer(modifier = Modifier.height(6.dp)); TextButton(onClick = { showPasswordDialog = true }) { Text("Masukkan Password") } } }
+                else if (archiveEntries.isEmpty()) Column(modifier = Modifier.fillMaxWidth().height(110.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) { Text(if (archiveNeedsPassword) "Arsip terkunci password atau password salah." else "Arsip kosong atau format RAR5 belum didukung.", fontSize = 12.sp); if (archiveNeedsPassword) { Spacer(modifier = Modifier.height(6.dp)); TextButton(onClick = { showPasswordDialog = true }) { Text("Masukkan Password") } } }
                 else LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     items(archiveEntries) { entry ->
                         val shortName = entry.name.trimEnd('/').substringAfterLast('/')
@@ -2366,28 +2359,16 @@ fun WindowsCommandBar(
     onEmptyRecycleBin: () -> Unit,
     onToggleRightDetails: () -> Unit
 ) {
-    val density = LocalDensity.current
-    val hostView = LocalView.current
-
     var newMenuExpanded by remember { mutableStateOf(false) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var viewMenuExpanded by remember { mutableStateOf(false) }
     var showSubmenuExpanded by remember { mutableStateOf(false) }
     var moreMenuExpanded by remember { mutableStateOf(false) }
 
-    var showRowBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
-    var menuCardBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
-
     val activeColor = MaterialTheme.colorScheme.onSurface
     val disabledColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
     val dividerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
-    val menuBg = MaterialTheme.colorScheme.surfaceContainerHigh
     val accentBlue = Color(0xFF0067C0)
-
-    fun closeAllViewMenus() {
-        viewMenuExpanded = false
-        showSubmenuExpanded = false
-    }
 
     @Composable
     fun CmdIconButton(
@@ -2439,392 +2420,350 @@ fun WindowsCommandBar(
         }
     }
 
-    Box {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable(enabled = !isHome && !isRecycleBin) { newMenuExpanded = true }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AddCircleOutline,
-                        contentDescription = "New",
-                        tint = if (!isHome && !isRecycleBin) accentBlue else disabledColor,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "New",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (!isHome && !isRecycleBin) activeColor else disabledColor
-                    )
-                    Spacer(modifier = Modifier.width(2.dp))
-                    Icon(
-                        imageVector = Icons.Rounded.ExpandMore,
-                        contentDescription = null,
-                        tint = if (!isHome && !isRecycleBin) activeColor.copy(alpha = 0.7f) else disabledColor,
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
-                DropdownMenu(expanded = newMenuExpanded, onDismissRequest = { newMenuExpanded = false }) {
-                    DropdownMenuItem(
-                        text = { Text("Folder", fontSize = 13.sp) },
-                        leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, tint = Color(0xFFFFCA28)) },
-                        onClick = { newMenuExpanded = false; onNewFolder() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Text Document (.txt)", fontSize = 13.sp) },
-                        leadingIcon = { Icon(Icons.Rounded.NoteAdd, contentDescription = null) },
-                        onClick = { newMenuExpanded = false; onNewTextFile() }
-                    )
-                }
-            }
-
-            if (isRecycleBin) {
-                CmdVerticalDivider()
-                TextButton(onClick = onEmptyRecycleBin, enabled = hasTrashItems) {
-                    Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = if (hasTrashItems) Color(0xFFE53935) else disabledColor, modifier = Modifier.size(17.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Empty Recycle Bin", fontSize = 12.sp, color = if (hasTrashItems) Color(0xFFE53935) else disabledColor)
-                }
-            } else {
-                CmdVerticalDivider()
-
-                CmdIconButton(Icons.Rounded.ContentCut, "Cut", enabled = !isHome && hasSelection, onClick = onCut)
-                CmdIconButton(Icons.Rounded.ContentCopy, "Copy", enabled = !isHome && hasSelection, onClick = onCopy)
-                CmdIconButton(Icons.Rounded.ContentPaste, "Paste", enabled = !isHome && hasClipboard, onClick = onPaste)
-
-                CmdIconButton(Icons.Rounded.DriveFileRenameOutline, "Rename", enabled = !isHome && hasSingleSelection, onClick = onRename)
-                CmdIconButton(Icons.Rounded.Share, "Share", enabled = !isHome && hasSelection, onClick = onShare)
-                CmdIconButton(
-                    icon = Icons.Rounded.DeleteOutline,
-                    contentDescription = "Delete",
-                    enabled = !isHome && hasSelection,
-                    tint = if (!isHome && hasSelection) Color(0xFFE53935) else disabledColor,
-                    onClick = onDelete
-                )
-
-                CmdVerticalDivider()
-
-                Box {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(enabled = !isHome) { sortMenuExpanded = true }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Rounded.SwapVert, "Sort", tint = if (!isHome) activeColor else disabledColor, modifier = Modifier.size(17.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text("Sort", fontSize = 12.sp, color = if (!isHome) activeColor else disabledColor)
-                        Spacer(modifier = Modifier.width(2.dp))
-                        Icon(Icons.Rounded.ExpandMore, null, tint = if (!isHome) activeColor.copy(alpha = 0.7f) else disabledColor, modifier = Modifier.size(15.dp))
-                    }
-                    DropdownMenu(expanded = sortMenuExpanded, onDismissRequest = { sortMenuExpanded = false }) {
-                        SortOption.values().forEach { opt ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = if (sortOption == opt) "✓ ${opt.label}" else opt.label,
-                                        fontSize = 13.sp,
-                                        fontWeight = if (sortOption == opt) FontWeight.SemiBold else FontWeight.Normal
-                                    )
-                                },
-                                onClick = { onSelectSort(opt); sortMenuExpanded = false }
-                            )
-                        }
-                    }
-                }
-
-                Box {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (viewMenuExpanded) accentBlue.copy(alpha = 0.12f) else Color.Transparent)
-                            .clickable(enabled = !isHome) {
-                                showSubmenuExpanded = false
-                                viewMenuExpanded = !viewMenuExpanded
-                            }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Rounded.FormatListBulleted, "View", tint = if (!isHome) activeColor else disabledColor, modifier = Modifier.size(17.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text("View", fontSize = 12.sp, color = if (!isHome) activeColor else disabledColor)
-                        Spacer(modifier = Modifier.width(2.dp))
-                        Icon(Icons.Rounded.ExpandMore, null, tint = if (!isHome) activeColor.copy(alpha = 0.7f) else disabledColor, modifier = Modifier.size(15.dp))
-                    }
-
-                    DropdownMenu(
-                        expanded = viewMenuExpanded,
-                        onDismissRequest = { closeAllViewMenus() },
-                        offset = DpOffset(0.dp, 4.dp),
-                        containerColor = menuBg
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .widthIn(min = 215.dp)
-                                .onGloballyPositioned { menuCardBoundsInWindow = it.boundsInWindow() }
-                        ) {
-                            ViewMode.values().forEach { mode ->
-                                val selected = viewMode == mode
-                                DropdownMenuItem(
-                                    text = {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            ActiveDot(selected)
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Icon(mode.icon, null, modifier = Modifier.size(16.dp), tint = activeColor.copy(alpha = 0.8f))
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(mode.label, fontSize = 12.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
-                                        }
-                                    },
-                                    onClick = { onSelectView(mode); closeAllViewMenus() }
-                                )
-                            }
-
-                            HorizontalDivider(color = dividerColor, modifier = Modifier.padding(vertical = 4.dp))
-
-                            DropdownMenuItem(
-                                text = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        ActiveDot(showDetailsPane)
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Icon(Icons.Rounded.Info, null, modifier = Modifier.size(16.dp), tint = activeColor.copy(alpha = 0.8f))
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Details pane", fontSize = 12.sp, fontWeight = if (showDetailsPane) FontWeight.SemiBold else FontWeight.Normal)
-                                    }
-                                },
-                                onClick = { onToggleDetailsPane(); closeAllViewMenus() }
-                            )
-
-                            DropdownMenuItem(
-                                text = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        ActiveDot(showPreviewPane)
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Icon(Icons.Rounded.VerticalSplit, null, modifier = Modifier.size(16.dp), tint = activeColor.copy(alpha = 0.8f))
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Preview pane", fontSize = 12.sp, fontWeight = if (showPreviewPane) FontWeight.SemiBold else FontWeight.Normal)
-                                    }
-                                },
-                                onClick = { onTogglePreviewPane(); closeAllViewMenus() }
-                            )
-
-                            HorizontalDivider(color = dividerColor, modifier = Modifier.padding(vertical = 4.dp))
-
-                            DropdownMenuItem(
-                                modifier = Modifier
-                                    .background(if (showSubmenuExpanded) accentBlue.copy(alpha = 0.12f) else Color.Transparent)
-                                    .onGloballyPositioned { showRowBoundsInWindow = it.boundsInWindow() },
-                                text = {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Spacer(modifier = Modifier.width(22.dp))
-                                            Text("Show", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                        }
-                                        Icon(Icons.Rounded.ChevronRight, null, modifier = Modifier.size(16.dp))
-                                    }
-                                },
-                                onClick = { showSubmenuExpanded = !showSubmenuExpanded }
-                            )
-                        }
-                    }
-                }
-
-                Box {
-                    IconButton(onClick = { moreMenuExpanded = true }, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Rounded.MoreHoriz, "See more", tint = activeColor, modifier = Modifier.size(18.dp))
-                    }
-                    DropdownMenu(
-                        expanded = moreMenuExpanded,
-                        onDismissRequest = { moreMenuExpanded = false },
-                        offset = DpOffset(0.dp, 4.dp)
-                    ) {
-                        if (!isHome) {
-                            DropdownMenuItem(
-                                text = { Text("Select all", fontSize = 12.sp) },
-                                enabled = displayedCount > 0,
-                                leadingIcon = { Icon(Icons.Rounded.SelectAll, null, modifier = Modifier.size(17.dp)) },
-                                onClick = { moreMenuExpanded = false; onSelectAll() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Select none", fontSize = 12.sp) },
-                                enabled = selectedCount > 0,
-                                leadingIcon = { Icon(Icons.Rounded.Deselect, null, modifier = Modifier.size(17.dp)) },
-                                onClick = { moreMenuExpanded = false; onSelectNone() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Invert selection", fontSize = 12.sp) },
-                                enabled = displayedCount > 0,
-                                leadingIcon = { Icon(Icons.Rounded.FlipCameraAndroid, null, modifier = Modifier.size(17.dp)) },
-                                onClick = { moreMenuExpanded = false; onInvertSelection() }
-                            )
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                            DropdownMenuItem(
-                                text = { Text("Compress to ZIP", fontSize = 12.sp) },
-                                enabled = hasSelection || displayedCount > 0,
-                                leadingIcon = { Icon(Icons.Rounded.FolderZip, null, modifier = Modifier.size(17.dp)) },
-                                onClick = { moreMenuExpanded = false; onCompressZip() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Batch rename", fontSize = 12.sp) },
-                                enabled = hasSelection,
-                                leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, null, modifier = Modifier.size(17.dp)) },
-                                onClick = { moreMenuExpanded = false; onBatchRename() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Properties", fontSize = 12.sp) },
-                                leadingIcon = { Icon(Icons.Rounded.Info, null, modifier = Modifier.size(17.dp)) },
-                                onClick = { moreMenuExpanded = false; onProperties() }
-                            )
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                            DropdownMenuItem(
-                                text = { Text(if (showHiddenItems) "✓ Show hidden items" else "Show hidden items", fontSize = 12.sp) },
-                                leadingIcon = { Icon(Icons.Rounded.Settings, null, modifier = Modifier.size(17.dp)) },
-                                onClick = { moreMenuExpanded = false; onToggleHidden() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Split pane", fontSize = 12.sp) },
-                                leadingIcon = { Icon(Icons.Rounded.ViewColumn, null, modifier = Modifier.size(17.dp)) },
-                                onClick = { moreMenuExpanded = false; onToggleSplitView() }
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text("Storage analysis", fontSize = 12.sp) },
-                            leadingIcon = { Icon(Icons.Rounded.PieChart, null, modifier = Modifier.size(17.dp)) },
-                            onClick = { moreMenuExpanded = false; onOpenStorageAnalysis() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Undo", fontSize = 12.sp) },
-                            enabled = canUndo,
-                            leadingIcon = { Icon(Icons.Rounded.Undo, null, modifier = Modifier.size(17.dp)) },
-                            onClick = { moreMenuExpanded = false; onUndo() }
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            val rightDetailsActive = showPreviewPane && !isHome && !isRecycleBin
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box {
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
-                    .clickable(enabled = !isHome && !isRecycleBin) { onToggleRightDetails() }
-                    .background(if (rightDetailsActive) accentBlue.copy(alpha = 0.14f) else Color.Transparent)
+                    .clickable(enabled = !isHome && !isRecycleBin) { newMenuExpanded = true }
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.VerticalSplit,
-                    contentDescription = "Details",
-                    tint = if (rightDetailsActive) accentBlue else if (!isHome && !isRecycleBin) activeColor else disabledColor,
-                    modifier = Modifier.size(17.dp)
+                    imageVector = Icons.Rounded.AddCircleOutline,
+                    contentDescription = "New",
+                    tint = if (!isHome && !isRecycleBin) accentBlue else disabledColor,
+                    modifier = Modifier.size(18.dp)
                 )
-                Spacer(modifier = Modifier.width(5.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "Details",
+                    text = "New",
                     fontSize = 12.sp,
-                    fontWeight = if (rightDetailsActive) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (rightDetailsActive) accentBlue else if (!isHome && !isRecycleBin) activeColor else disabledColor
+                    fontWeight = FontWeight.Medium,
+                    color = if (!isHome && !isRecycleBin) activeColor else disabledColor
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+                Icon(
+                    imageVector = Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = if (!isHome && !isRecycleBin) activeColor.copy(alpha = 0.7f) else disabledColor,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            DropdownMenu(expanded = newMenuExpanded, onDismissRequest = { newMenuExpanded = false }) {
+                DropdownMenuItem(
+                    text = { Text("Folder", fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, tint = Color(0xFFFFCA28)) },
+                    onClick = { newMenuExpanded = false; onNewFolder() }
+                )
+                DropdownMenuItem(
+                    text = { Text("Text Document (.txt)", fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Rounded.NoteAdd, contentDescription = null) },
+                    onClick = { newMenuExpanded = false; onNewTextFile() }
                 )
             }
         }
 
-        if (viewMenuExpanded && showSubmenuExpanded && showRowBoundsInWindow != null) {
-            val rowRect = showRowBoundsInWindow!!
-            val cardRect = menuCardBoundsInWindow
-            val subWidthPx = with(density) { 196.dp.roundToPx() }
-            val gapPx = with(density) { 6.dp.roundToPx() }
-            val screenWidthPx = hostView.width.coerceAtLeast(subWidthPx + gapPx * 2)
-
-            val anchorRightX = ((cardRect?.right ?: rowRect.right) + gapPx).roundToInt()
-            val leftFallbackX = ((cardRect?.left ?: rowRect.left) - subWidthPx - gapPx).roundToInt()
-            val popupX = if (anchorRightX + subWidthPx <= screenWidthPx) {
-                anchorRightX
-            } else {
-                leftFallbackX.coerceAtLeast(gapPx)
+        if (isRecycleBin) {
+            CmdVerticalDivider()
+            TextButton(onClick = onEmptyRecycleBin, enabled = hasTrashItems) {
+                Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = if (hasTrashItems) Color(0xFFE53935) else disabledColor, modifier = Modifier.size(17.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Empty Recycle Bin", fontSize = 12.sp, color = if (hasTrashItems) Color(0xFFE53935) else disabledColor)
             }
-            val popupY = rowRect.top.roundToInt()
+        } else {
+            CmdVerticalDivider()
 
-            Popup(
-                offset = IntOffset(popupX, popupY),
-                onDismissRequest = { showSubmenuExpanded = false },
-                properties = PopupProperties(focusable = true)
-            ) {
-                Surface(
-                    color = menuBg,
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, dividerColor.copy(alpha = 0.25f)),
-                    shadowElevation = 8.dp,
-                    modifier = Modifier.width(196.dp)
+            CmdIconButton(Icons.Rounded.ContentCut, "Cut", enabled = !isHome && hasSelection, onClick = onCut)
+            CmdIconButton(Icons.Rounded.ContentCopy, "Copy", enabled = !isHome && hasSelection, onClick = onCopy)
+            CmdIconButton(Icons.Rounded.ContentPaste, "Paste", enabled = !isHome && hasClipboard, onClick = onPaste)
+
+            CmdIconButton(Icons.Rounded.DriveFileRenameOutline, "Rename", enabled = !isHome && hasSingleSelection, onClick = onRename)
+            CmdIconButton(Icons.Rounded.Share, "Share", enabled = !isHome && hasSelection, onClick = onShare)
+            CmdIconButton(
+                icon = Icons.Rounded.DeleteOutline,
+                contentDescription = "Delete",
+                enabled = !isHome && hasSelection,
+                tint = if (!isHome && hasSelection) Color(0xFFE53935) else disabledColor,
+                onClick = onDelete
+            )
+
+            CmdVerticalDivider()
+
+            Box {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = !isHome) { sortMenuExpanded = true }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                    Icon(Icons.Rounded.SwapVert, "Sort", tint = if (!isHome) activeColor else disabledColor, modifier = Modifier.size(17.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Sort", fontSize = 12.sp, color = if (!isHome) activeColor else disabledColor)
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Icon(Icons.Rounded.ExpandMore, null, tint = if (!isHome) activeColor.copy(alpha = 0.7f) else disabledColor, modifier = Modifier.size(15.dp))
+                }
+                DropdownMenu(expanded = sortMenuExpanded, onDismissRequest = { sortMenuExpanded = false }) {
+                    SortOption.values().forEach { opt ->
                         DropdownMenuItem(
                             text = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    ActiveDot(compactView)
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Icon(Icons.Rounded.DensitySmall, null, modifier = Modifier.size(15.dp), tint = if (compactView) accentBlue else activeColor.copy(alpha = 0.75f))
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Compact view", fontSize = 12.sp, fontWeight = if (compactView) FontWeight.SemiBold else FontWeight.Normal)
-                                }
+                                Text(
+                                    text = if (sortOption == opt) "✓ ${opt.label}" else opt.label,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (sortOption == opt) FontWeight.SemiBold else FontWeight.Normal
+                                )
                             },
-                            onClick = { onToggleCompactView(); closeAllViewMenus() }
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    ActiveDot(showItemCheckboxes)
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Icon(if (showItemCheckboxes) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank, null, modifier = Modifier.size(15.dp), tint = if (showItemCheckboxes) accentBlue else activeColor.copy(alpha = 0.75f))
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Item check boxes", fontSize = 12.sp, fontWeight = if (showItemCheckboxes) FontWeight.SemiBold else FontWeight.Normal)
-                                }
-                            },
-                            onClick = { onToggleItemCheckboxes(); closeAllViewMenus() }
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    ActiveDot(showFileExtensions)
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Icon(Icons.Rounded.Description, null, modifier = Modifier.size(15.dp), tint = if (showFileExtensions) accentBlue else activeColor.copy(alpha = 0.75f))
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("File name extensions", fontSize = 12.sp, fontWeight = if (showFileExtensions) FontWeight.SemiBold else FontWeight.Normal)
-                                }
-                            },
-                            onClick = { onToggleFileExtensions(); closeAllViewMenus() }
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    ActiveDot(showHiddenItems)
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Icon(if (showHiddenItems) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff, null, modifier = Modifier.size(15.dp), tint = if (showHiddenItems) accentBlue else activeColor.copy(alpha = 0.75f))
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Hidden items", fontSize = 12.sp, fontWeight = if (showHiddenItems) FontWeight.SemiBold else FontWeight.Normal)
-                                }
-                            },
-                            onClick = { onToggleHidden(); closeAllViewMenus() }
+                            onClick = { onSelectSort(opt); sortMenuExpanded = false }
                         )
                     }
                 }
             }
+
+            Box {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = !isHome) { showSubmenuExpanded = false; viewMenuExpanded = true }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.FormatListBulleted, "View", tint = if (!isHome) activeColor else disabledColor, modifier = Modifier.size(17.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("View", fontSize = 12.sp, color = if (!isHome) activeColor else disabledColor)
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Icon(Icons.Rounded.ExpandMore, null, tint = if (!isHome) activeColor.copy(alpha = 0.7f) else disabledColor, modifier = Modifier.size(15.dp))
+                }
+                DropdownMenu(
+                    expanded = viewMenuExpanded,
+                    onDismissRequest = { viewMenuExpanded = false; showSubmenuExpanded = false },
+                    offset = DpOffset(0.dp, 4.dp)
+                ) {
+                    ViewMode.values().forEach { mode ->
+                        val selected = viewMode == mode
+                        DropdownMenuItem(
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    ActiveDot(selected)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Icon(mode.icon, null, modifier = Modifier.size(16.dp), tint = activeColor.copy(alpha = 0.8f))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(mode.label, fontSize = 12.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                                }
+                            },
+                            onClick = { onSelectView(mode); viewMenuExpanded = false; showSubmenuExpanded = false }
+                        )
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                    DropdownMenuItem(
+                        text = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                ActiveDot(showDetailsPane)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Icon(Icons.Rounded.Info, null, modifier = Modifier.size(16.dp), tint = activeColor.copy(alpha = 0.8f))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Details pane", fontSize = 12.sp, fontWeight = if (showDetailsPane) FontWeight.SemiBold else FontWeight.Normal)
+                            }
+                        },
+                        onClick = { onToggleDetailsPane(); viewMenuExpanded = false; showSubmenuExpanded = false }
+                    )
+
+                    DropdownMenuItem(
+                        text = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                ActiveDot(showPreviewPane)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Icon(Icons.Rounded.VerticalSplit, null, modifier = Modifier.size(16.dp), tint = activeColor.copy(alpha = 0.8f))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Preview pane", fontSize = 12.sp, fontWeight = if (showPreviewPane) FontWeight.SemiBold else FontWeight.Normal)
+                            }
+                        },
+                        onClick = { onTogglePreviewPane(); viewMenuExpanded = false; showSubmenuExpanded = false }
+                    )
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                    Box {
+                        DropdownMenuItem(
+                            text = {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Spacer(modifier = Modifier.width(22.dp))
+                                        Text("Show", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    }
+                                    Icon(Icons.Rounded.ChevronRight, null, modifier = Modifier.size(16.dp))
+                                }
+                            },
+                            onClick = { showSubmenuExpanded = !showSubmenuExpanded }
+                        )
+
+                        DropdownMenu(
+                            expanded = showSubmenuExpanded,
+                            onDismissRequest = { showSubmenuExpanded = false },
+                            offset = DpOffset(195.dp, (-42).dp)
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        ActiveDot(compactView)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Icon(Icons.Rounded.DensitySmall, null, modifier = Modifier.size(15.dp), tint = if (compactView) accentBlue else activeColor.copy(alpha = 0.75f))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Compact view", fontSize = 12.sp, fontWeight = if (compactView) FontWeight.SemiBold else FontWeight.Normal)
+                                    }
+                                },
+                                onClick = { onToggleCompactView(); viewMenuExpanded = false; showSubmenuExpanded = false }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        ActiveDot(showItemCheckboxes)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Icon(if (showItemCheckboxes) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank, null, modifier = Modifier.size(15.dp), tint = if (showItemCheckboxes) accentBlue else activeColor.copy(alpha = 0.75f))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Item check boxes", fontSize = 12.sp, fontWeight = if (showItemCheckboxes) FontWeight.SemiBold else FontWeight.Normal)
+                                    }
+                                },
+                                onClick = { onToggleItemCheckboxes(); viewMenuExpanded = false; showSubmenuExpanded = false }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        ActiveDot(showFileExtensions)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Icon(Icons.Rounded.Description, null, modifier = Modifier.size(15.dp), tint = if (showFileExtensions) accentBlue else activeColor.copy(alpha = 0.75f))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("File name extensions", fontSize = 12.sp, fontWeight = if (showFileExtensions) FontWeight.SemiBold else FontWeight.Normal)
+                                    }
+                                },
+                                onClick = { onToggleFileExtensions(); viewMenuExpanded = false; showSubmenuExpanded = false }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        ActiveDot(showHiddenItems)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Icon(if (showHiddenItems) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff, null, modifier = Modifier.size(15.dp), tint = if (showHiddenItems) accentBlue else activeColor.copy(alpha = 0.75f))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Hidden items", fontSize = 12.sp, fontWeight = if (showHiddenItems) FontWeight.SemiBold else FontWeight.Normal)
+                                    }
+                                },
+                                onClick = { onToggleHidden(); viewMenuExpanded = false; showSubmenuExpanded = false }
+                            )
+                        }
+                    }
+                }
+            }
+
+            Box {
+                IconButton(onClick = { moreMenuExpanded = true }, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.MoreHoriz, "See more", tint = activeColor, modifier = Modifier.size(18.dp))
+                }
+                DropdownMenu(
+                    expanded = moreMenuExpanded,
+                    onDismissRequest = { moreMenuExpanded = false },
+                    offset = DpOffset(0.dp, 4.dp)
+                ) {
+                    if (!isHome) {
+                        DropdownMenuItem(
+                            text = { Text("Select all", fontSize = 12.sp) },
+                            enabled = displayedCount > 0,
+                            leadingIcon = { Icon(Icons.Rounded.SelectAll, null, modifier = Modifier.size(17.dp)) },
+                            onClick = { moreMenuExpanded = false; onSelectAll() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Select none", fontSize = 12.sp) },
+                            enabled = selectedCount > 0,
+                            leadingIcon = { Icon(Icons.Rounded.Deselect, null, modifier = Modifier.size(17.dp)) },
+                            onClick = { moreMenuExpanded = false; onSelectNone() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Invert selection", fontSize = 12.sp) },
+                            enabled = displayedCount > 0,
+                            leadingIcon = { Icon(Icons.Rounded.FlipCameraAndroid, null, modifier = Modifier.size(17.dp)) },
+                            onClick = { moreMenuExpanded = false; onInvertSelection() }
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        DropdownMenuItem(
+                            text = { Text("Compress to ZIP", fontSize = 12.sp) },
+                            enabled = hasSelection || displayedCount > 0,
+                            leadingIcon = { Icon(Icons.Rounded.FolderZip, null, modifier = Modifier.size(17.dp)) },
+                            onClick = { moreMenuExpanded = false; onCompressZip() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Batch rename", fontSize = 12.sp) },
+                            enabled = hasSelection,
+                            leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, null, modifier = Modifier.size(17.dp)) },
+                            onClick = { moreMenuExpanded = false; onBatchRename() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Properties", fontSize = 12.sp) },
+                            leadingIcon = { Icon(Icons.Rounded.Info, null, modifier = Modifier.size(17.dp)) },
+                            onClick = { moreMenuExpanded = false; onProperties() }
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        DropdownMenuItem(
+                            text = { Text(if (showHiddenItems) "✓ Show hidden items" else "Show hidden items", fontSize = 12.sp) },
+                            leadingIcon = { Icon(Icons.Rounded.Settings, null, modifier = Modifier.size(17.dp)) },
+                            onClick = { moreMenuExpanded = false; onToggleHidden() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Split pane", fontSize = 12.sp) },
+                            leadingIcon = { Icon(Icons.Rounded.ViewColumn, null, modifier = Modifier.size(17.dp)) },
+                            onClick = { moreMenuExpanded = false; onToggleSplitView() }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Storage analysis", fontSize = 12.sp) },
+                        leadingIcon = { Icon(Icons.Rounded.PieChart, null, modifier = Modifier.size(17.dp)) },
+                        onClick = { moreMenuExpanded = false; onOpenStorageAnalysis() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Undo", fontSize = 12.sp) },
+                        enabled = canUndo,
+                        leadingIcon = { Icon(Icons.Rounded.Undo, null, modifier = Modifier.size(17.dp)) },
+                        onClick = { moreMenuExpanded = false; onUndo() }
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        val rightDetailsActive = showPreviewPane && !isHome && !isRecycleBin
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(enabled = !isHome && !isRecycleBin) { onToggleRightDetails() }
+                .background(if (rightDetailsActive) accentBlue.copy(alpha = 0.14f) else Color.Transparent)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.VerticalSplit,
+                contentDescription = "Details",
+                tint = if (rightDetailsActive) accentBlue else if (!isHome && !isRecycleBin) activeColor else disabledColor,
+                modifier = Modifier.size(17.dp)
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = "Details",
+                fontSize = 12.sp,
+                fontWeight = if (rightDetailsActive) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (rightDetailsActive) accentBlue else if (!isHome && !isRecycleBin) activeColor else disabledColor
+            )
         }
     }
 }

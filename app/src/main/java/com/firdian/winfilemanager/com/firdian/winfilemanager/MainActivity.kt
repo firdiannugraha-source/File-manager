@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
@@ -13,6 +14,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.StatFs
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.webkit.MimeTypeMap
 import android.widget.MediaController
@@ -114,6 +116,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -383,6 +386,8 @@ fun saveTrashEntries(context: Context, entries: List<TrashEntry>) {
 }
 
 class MainActivity : ComponentActivity() {
+    private val incomingUriState = mutableStateOf<Uri?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -395,20 +400,35 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        if (intent?.action == Intent.ACTION_VIEW) {
+            incomingUriState.value = intent.data
+        }
+
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val savedDark = prefs.getBoolean(KEY_DARK_MODE, false)
 
         setContent {
             var isDarkMode by remember { mutableStateOf(savedDark) }
+            val incomingUri by incomingUriState
             WinFileManagerTheme(darkTheme = isDarkMode) {
                 TabletFilesApp(
                     isDarkMode = isDarkMode,
                     onToggleTheme = {
                         isDarkMode = !isDarkMode
                         prefs.edit().putBoolean(KEY_DARK_MODE, isDarkMode).apply()
-                    }
+                    },
+                    incomingUri = incomingUri,
+                    onIncomingUriHandled = { incomingUriState.value = null }
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == Intent.ACTION_VIEW) {
+            incomingUriState.value = intent.data
         }
     }
 }
@@ -430,7 +450,9 @@ fun Modifier.adaptiveItemPointer(
 @Composable
 fun TabletFilesApp(
     isDarkMode: Boolean,
-    onToggleTheme: () -> Unit
+    onToggleTheme: () -> Unit,
+    incomingUri: Uri? = null,
+    onIncomingUriHandled: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -1025,9 +1047,49 @@ fun TabletFilesApp(
 
     val recentFolders = remember(recentFolderPaths) { recentFolderPaths.map { File(it) }.filter { it.exists() && it.isDirectory } }
 
-    val folderFiles = remember(activeTab.dir, activeTab.isHome, activeTab.isRecycleBin, refreshTrigger, sortOption, showHiddenItems) {
+    val picturesRootDir = remember(rootDir) { File(rootDir, "Pictures") }
+    val isPicturesAllPhotosView = !activeTab.isHome && !activeTab.isRecycleBin &&
+        activeTab.dir.absolutePath == picturesRootDir.absolutePath
+
+    var allDrivePhotos by remember { mutableStateOf<List<File>>(emptyList()) }
+    var isLoadingAllPhotos by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isPicturesAllPhotosView, refreshTrigger, showHiddenItems, availableDrives) {
+        if (isPicturesAllPhotosView) {
+            isLoadingAllPhotos = true
+            allDrivePhotos = withContext(Dispatchers.IO) {
+                val found = LinkedHashMap<String, File>()
+                availableDrives.forEach { drive ->
+                    try {
+                        drive.dir.walkTopDown()
+                            .onEnter { d ->
+                                d.absolutePath != recycleBinDir.absolutePath &&
+                                    (showHiddenItems || !d.name.startsWith(".")) &&
+                                    !d.absolutePath.contains("/Android/data") &&
+                                    !d.absolutePath.contains("/Android/obb")
+                            }
+                            .forEach { f ->
+                                if (f.isFile && isImageFile(f) && (showHiddenItems || !f.name.startsWith("."))) {
+                                    found[f.absolutePath] = f
+                                }
+                            }
+                    } catch (_: Exception) {}
+                }
+                found.values.sortedByDescending { it.lastModified() }
+            }
+            isLoadingAllPhotos = false
+        }
+    }
+
+    val folderFiles = remember(
+        activeTab.dir, activeTab.isHome, activeTab.isRecycleBin,
+        refreshTrigger, sortOption, showHiddenItems,
+        isPicturesAllPhotosView, allDrivePhotos
+    ) {
         if (activeTab.isHome || activeTab.isRecycleBin) emptyList()
-        else {
+        else if (isPicturesAllPhotosView) {
+            sortFilesList(allDrivePhotos, sortOption)
+        } else {
             val raw = activeTab.dir.listFiles()?.toList()
                 ?.filter { it.absolutePath != recycleBinDir.absolutePath }
                 ?.filter { showHiddenItems || !it.name.startsWith(".") }
@@ -1098,6 +1160,30 @@ fun TabletFilesApp(
             isVideoFile(file) -> videoPlayerTarget = file
             isTextFile(file) -> openTextEditor(file)
             else -> openFile(context, file)
+        }
+    }
+
+    LaunchedEffect(incomingUri) {
+        val uri = incomingUri ?: return@LaunchedEffect
+        val targetFile = withContext(Dispatchers.IO) { resolveUriToFile(context, uri) }
+        onIncomingUriHandled()
+        if (targetFile != null && targetFile.exists()) {
+            if (targetFile.isDirectory) {
+                navigateTo(isHome = false, dir = targetFile, isRecycleBin = false)
+            } else {
+                val parent = targetFile.parentFile
+                val siblings = if (parent != null && parent.exists() &&
+                    !parent.absolutePath.startsWith(context.cacheDir.absolutePath)
+                ) {
+                    navigateTo(isHome = false, dir = parent, isRecycleBin = false)
+                    parent.listFiles()?.toList() ?: listOf(targetFile)
+                } else {
+                    listOf(targetFile)
+                }
+                openFileSmart(targetFile, siblings)
+            }
+        } else {
+            Toast.makeText(context, "Tidak dapat membuka file dari aplikasi luar", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -1744,7 +1830,7 @@ fun TabletFilesApp(
                                         }
                                     }
                                 } else {
-                                    if (isSearchingDeep) LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
+                                    if (isSearchingDeep || isLoadingAllPhotos) LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
                                     when {
                                         viewMode.isGrid -> {
                                             val minCell = if (isCompact) (viewMode.cellMinDp * 0.85f).dp else viewMode.cellMinDp.dp
@@ -2742,27 +2828,31 @@ fun WindowsCommandBar(
 
         Spacer(modifier = Modifier.weight(1f, fill = true))
 
+        val rightPreviewActive = showPreviewPane && !isHome && !isRecycleBin
         val rightDetailsActive = showDetailsPane && !isHome && !isRecycleBin
+        val isRightPaneActive = rightPreviewActive || rightDetailsActive
+        val rightIcon = if (rightPreviewActive) Icons.Rounded.Preview else Icons.Rounded.VerticalSplit
+        val rightLabel = if (rightPreviewActive) "Preview" else "Details"
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
                 .clickable(enabled = !isHome && !isRecycleBin) { onToggleRightDetails() }
-                .background(if (rightDetailsActive) accentBlue.copy(alpha = 0.14f) else Color.Transparent)
+                .background(if (isRightPaneActive) accentBlue.copy(alpha = 0.14f) else Color.Transparent)
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = Icons.Rounded.VerticalSplit,
-                contentDescription = "Details",
-                tint = if (rightDetailsActive) accentBlue else if (!isHome && !isRecycleBin) activeColor else disabledColor,
+                imageVector = rightIcon,
+                contentDescription = rightLabel,
+                tint = if (isRightPaneActive) accentBlue else if (!isHome && !isRecycleBin) activeColor else disabledColor,
                 modifier = Modifier.size(17.dp)
             )
             Spacer(modifier = Modifier.width(5.dp))
             Text(
-                text = "Details",
+                text = rightLabel,
                 fontSize = 12.sp,
-                fontWeight = if (rightDetailsActive) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (rightDetailsActive) accentBlue else if (!isHome && !isRecycleBin) activeColor else disabledColor
+                fontWeight = if (isRightPaneActive) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (isRightPaneActive) accentBlue else if (!isHome && !isRecycleBin) activeColor else disabledColor
             )
         }
     }
@@ -2849,11 +2939,23 @@ fun PreviewPane(file: File?, cardBg: Color, borderColor: Color, onEditText: (Fil
         else {
             var previewBitmap by remember(file) { mutableStateOf<Bitmap?>(null) }
             var textPreview by remember(file) { mutableStateOf<String?>(null) }
+            var tablePreview by remember(file) { mutableStateOf<List<List<String>>?>(null) }
+            var tableError by remember(file) { mutableStateOf<String?>(null) }
             LaunchedEffect(file) {
-                previewBitmap = null; textPreview = null
+                previewBitmap = null; textPreview = null; tablePreview = null; tableError = null
                 when {
                     isImageFile(file) -> previewBitmap = loadThumbnail(file, 512)
                     isVideoFile(file) -> previewBitmap = loadVideoThumbnail(file)
+                    isSpreadsheetFile(file) -> {
+                        val ext = file.extension.lowercase()
+                        if (ext == "xls") {
+                            tableError = "Format .xls biner tidak didukung untuk pratinjau langsung. Buka dengan aplikasi Excel/WPS."
+                        } else {
+                            val rows = readSpreadsheetPreview(file)
+                            if (rows.isNotEmpty()) tablePreview = rows
+                            else tableError = "Isi spreadsheet kosong atau gagal dibaca."
+                        }
+                    }
                     isTextFile(file) -> textPreview = withContext(Dispatchers.IO) { try { file.bufferedReader().use { r -> val b = CharArray(2000); val n = r.read(b); if (n > 0) String(b, 0, n) else "(Kosong)" } } catch (_: Exception) { "Gagal membaca." } }
                 }
             }
@@ -2861,6 +2963,40 @@ fun PreviewPane(file: File?, cardBg: Color, borderColor: Color, onEditText: (Fil
                 Text(file.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis); HorizontalDivider(color = borderColor)
                 when {
                     previewBitmap != null -> Image(previewBitmap!!.asImageBitmap(), file.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp).clip(RoundedCornerShape(8.dp)))
+                    tablePreview != null -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 260.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f))
+                                .horizontalScroll(rememberScrollState())
+                                .padding(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            tablePreview!!.forEachIndexed { rowIdx, row ->
+                                Row(
+                                    modifier = Modifier
+                                        .background(if (rowIdx == 0) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent)
+                                        .padding(vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    row.forEach { cell ->
+                                        Text(
+                                            text = cell,
+                                            fontSize = 10.sp,
+                                            fontWeight = if (rowIdx == 0) FontWeight.SemiBold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(min = 56.dp, max = 140.dp).padding(horizontal = 4.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(color = borderColor.copy(alpha = 0.45f))
+                            }
+                        }
+                    }
+                    tableError != null -> Text(tableError!!, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
                     textPreview != null -> { Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f), shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth()) { Text(textPreview!!, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(8.dp)) }; TextButton(onClick = { onEditText(file) }) { Text("Edit di Built-in Editor", fontSize = 12.sp) } }
                     else -> Box(modifier = Modifier.fillMaxWidth().height(110.dp), contentAlignment = Alignment.Center) { FileIconOrThumb(file, 56) }
                 }
@@ -2887,7 +3023,7 @@ fun getFileIconAndTint(file: File): Pair<ImageVector, Color> {
         "ttf", "otf", "woff", "woff2" -> Icons.Rounded.FontDownload to Color(0xFF3949AB)
         "db", "sql", "sqlite", "sqlite3" -> Icons.Rounded.Storage to Color(0xFF6D4C41)
         "epub", "mobi", "azw3" -> Icons.Rounded.MenuBook to Color(0xFF5E35B1)
-        "jpg", "jpeg", "png", "webp", "gif", "bmp", "svg", "heic" -> Icons.Rounded.Image to Color(0xFF0288D1)
+        "jpg", "jpeg", "png", "webp", "gif", "bmp", "svg", "heic", "heif" -> Icons.Rounded.Image to Color(0xFF0288D1)
         "mp4", "mkv", "avi", "mov", "webm", "flv", "wmv", "3gp" -> Icons.Rounded.VideoFile to Color(0xFFE53935)
         "mp3", "wav", "m4a", "flac", "ogg", "aac", "wma" -> Icons.Rounded.AudioFile to Color(0xFFF57C00)
         else -> Icons.Rounded.InsertDriveFile to Color(0xFF78909C)
@@ -3074,7 +3210,8 @@ fun sortFilesList(raw: List<File>, sortOption: SortOption): List<File> = when (s
 }
 
 fun isArchiveFile(file: File): Boolean = file.isFile && file.extension.lowercase() in setOf("zip", "rar", "7z", "tar", "gz", "tgz")
-fun isImageFile(file: File): Boolean = file.isFile && file.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
+fun isImageFile(file: File): Boolean = file.isFile && file.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif")
+fun isSpreadsheetFile(file: File): Boolean = file.isFile && file.extension.lowercase() in setOf("xlsx", "xls", "csv")
 fun isVideoFile(file: File): Boolean = file.isFile && file.extension.lowercase() in setOf("mp4", "mkv", "avi", "mov", "webm")
 fun isAudioFile(file: File): Boolean = file.isFile && file.extension.lowercase() in setOf("mp3", "wav", "m4a", "flac", "ogg")
 fun isTextFile(file: File): Boolean = file.isFile && file.extension.lowercase() in setOf("txt", "md", "json", "xml", "kt", "java", "html", "css", "js", "csv", "log", "ini", "gradle")
@@ -3133,9 +3270,37 @@ fun installApk(context: Context, apkFile: File) {
 
 suspend fun loadThumbnail(file: File, targetSize: Int): Bitmap? = withContext(Dispatchers.IO) {
     try {
-        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeFile(file.absolutePath, opts)
-        var sample = 1; while (opts.outWidth / sample > targetSize * 2 || opts.outHeight / sample > targetSize * 2) sample *= 2
-        BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+        var sample = 1
+        while (opts.outWidth / sample > targetSize * 2 || opts.outHeight / sample > targetSize * 2) sample *= 2
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+        if (decoded != null) return@withContext decoded
+
+        if (file.extension.lowercase() in setOf("heic", "heif")) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val source = ImageDecoder.createSource(file)
+                return@withContext ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    val maxDim = maxOf(info.size.width, info.size.height)
+                    if (maxDim > targetSize) {
+                        val ratio = maxDim.toFloat() / targetSize.toFloat()
+                        decoder.setTargetSize(
+                            (info.size.width / ratio).toInt().coerceAtLeast(1),
+                            (info.size.height / ratio).toInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+            } else {
+                val retriever = MediaMetadataRetriever()
+                return@withContext try {
+                    retriever.setDataSource(file.absolutePath)
+                    retriever.frameAtTime
+                } finally {
+                    try { retriever.release() } catch (_: Exception) {}
+                }
+            }
+        }
+        null
     } catch (_: Exception) { null }
 }
 
@@ -3270,5 +3435,96 @@ fun openFile(context: Context, file: File) {
         context.startActivity(chooser)
     } catch (_: Exception) {
         Toast.makeText(context, "Tidak ada aplikasi untuk membuka file ini", Toast.LENGTH_SHORT).show()
+    }
+}
+
+
+fun resolveUriToFile(context: Context, uri: Uri): File? {
+    return try {
+        when (uri.scheme?.lowercase()) {
+            "file" -> uri.path?.let { File(it) }
+            "content" -> {
+                var displayName: String? = null
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) displayName = cursor.getString(idx)
+                    }
+                }
+                val safeName = (displayName?.takeIf { it.isNotBlank() } ?: "opened_${System.currentTimeMillis()}").replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                val outDir = File(context.cacheDir, "opened_external").apply { if (!exists()) mkdirs() }
+                val outFile = File(outDir, safeName)
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                }
+                if (outFile.exists()) outFile else null
+            }
+            else -> null
+        }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+suspend fun readSpreadsheetPreview(file: File, maxRows: Int = 25, maxCols: Int = 8): List<List<String>> = withContext(Dispatchers.IO) {
+    try {
+        when (file.extension.lowercase()) {
+            "csv" -> {
+                val rows = mutableListOf<List<String>>()
+                file.bufferedReader().useLines { lines ->
+                    lines.take(maxRows).forEach { line ->
+                        if (line.isNotBlank()) {
+                            rows.add(line.split(",", ";").take(maxCols).map { it.trim().removeSurrounding("\"") })
+                        }
+                    }
+                }
+                rows
+            }
+            "xlsx" -> {
+                ZipFile(file).use { zf ->
+                    val sharedStrings = mutableListOf<String>()
+                    zf.getEntry("xl/sharedStrings.xml")?.let { entry ->
+                        zf.getInputStream(entry).use { stream ->
+                            val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(stream)
+                            val siNodes = doc.getElementsByTagName("si")
+                            for (i in 0 until siNodes.length) {
+                                sharedStrings.add(siNodes.item(i).textContent ?: "")
+                            }
+                        }
+                    }
+                    val sheetEntry = zf.getEntry("xl/worksheets/sheet1.xml") ?: return@withContext emptyList()
+                    val rows = mutableListOf<List<String>>()
+                    zf.getInputStream(sheetEntry).use { stream ->
+                        val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(stream)
+                        val rowNodes = doc.getElementsByTagName("row")
+                        val rowLimit = min(rowNodes.length, maxRows)
+                        for (r in 0 until rowLimit) {
+                            val rowElem = rowNodes.item(r) as? org.w3c.dom.Element ?: continue
+                            val cellNodes = rowElem.getElementsByTagName("c")
+                            val cells = mutableListOf<String>()
+                            val colLimit = min(cellNodes.length, maxCols)
+                            for (c in 0 until colLimit) {
+                                val cellElem = cellNodes.item(c) as? org.w3c.dom.Element ?: continue
+                                val type = cellElem.getAttribute("t")
+                                val value = when (type) {
+                                    "s" -> {
+                                        val idx = cellElem.getElementsByTagName("v").item(0)?.textContent?.toIntOrNull()
+                                        if (idx != null && idx in sharedStrings.indices) sharedStrings[idx] else ""
+                                    }
+                                    "inlineStr" -> cellElem.getElementsByTagName("t").item(0)?.textContent ?: ""
+                                    else -> cellElem.getElementsByTagName("v").item(0)?.textContent ?: ""
+                                }
+                                cells.add(value)
+                            }
+                            if (cells.any { it.isNotBlank() }) rows.add(cells)
+                        }
+                    }
+                    rows
+                }
+            }
+            else -> emptyList()
+        }
+    } catch (_: Exception) {
+        emptyList()
     }
 }

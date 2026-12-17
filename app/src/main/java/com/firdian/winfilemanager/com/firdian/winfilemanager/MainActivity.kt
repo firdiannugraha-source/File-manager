@@ -1,8 +1,6 @@
 package com.firdian.winfilemanager
 
 import android.content.Context
-import android.webkit.MimeTypeMap
-import androidx.core.content.FileProvider
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -10,6 +8,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.StatFs
 import android.provider.Settings
+import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -36,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import com.firdian.winfilemanager.ui.theme.WinFileManagerTheme
 import kotlinx.coroutines.launch
 import java.io.File
@@ -101,6 +101,8 @@ fun FileExplorerApp(
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
     var fileToDelete by remember { mutableStateOf<File?>(null) }
+    var fileToRename by remember { mutableStateOf<File?>(null) }
+    var renameText by remember { mutableStateOf("") }
 
     val quickAccessItems = remember {
         listOf(
@@ -381,7 +383,18 @@ fun FileExplorerApp(
                     items(displayedFiles) { file ->
                         FileItemGrid(
                             file = file,
-                            onClick = { if (file.isDirectory) { currentDir = file; searchQuery = "" } },
+                            onClick = {
+                                if (file.isDirectory) {
+                                    currentDir = file
+                                    searchQuery = ""
+                                } else {
+                                    openFile(context, file)
+                                }
+                            },
+                            onRename = {
+                                fileToRename = file
+                                renameText = file.name
+                            },
                             onCopy = { clipboard = FileClipboard(file, ClipboardAction.COPY) },
                             onMove = { clipboard = FileClipboard(file, ClipboardAction.MOVE) },
                             onDelete = { fileToDelete = file }
@@ -397,7 +410,18 @@ fun FileExplorerApp(
                     items(displayedFiles) { file ->
                         FileItemRow(
                             file = file,
-                            onClick = { if (file.isDirectory) { currentDir = file; searchQuery = "" } },
+                            onClick = {
+                                if (file.isDirectory) {
+                                    currentDir = file
+                                    searchQuery = ""
+                                } else {
+                                    openFile(context, file)
+                                }
+                            },
+                            onRename = {
+                                fileToRename = file
+                                renameText = file.name
+                            },
                             onCopy = { clipboard = FileClipboard(file, ClipboardAction.COPY) },
                             onMove = { clipboard = FileClipboard(file, ClipboardAction.MOVE) },
                             onDelete = { fileToDelete = file }
@@ -498,12 +522,52 @@ fun FileExplorerApp(
             }
         )
     }
+
+    // Dialog Rename File / Folder
+    fileToRename?.let { target ->
+        AlertDialog(
+            onDismissRequest = { fileToRename = null },
+            title = { Text("Rename") },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    placeholder = { Text("Nama baru") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val trimmed = renameText.trim()
+                    if (trimmed.isNotEmpty() && trimmed != target.name) {
+                        val newFile = File(target.parentFile, trimmed)
+                        val renamed = target.renameTo(newFile)
+                        Toast.makeText(
+                            context,
+                            if (renamed) "Berhasil diubah" else "Gagal mengubah nama",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        if (renamed) refreshTrigger++
+                    }
+                    fileToRename = null
+                }) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { fileToRename = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
 
 @Composable
 fun FileItemRow(
     file: File,
     onClick: () -> Unit,
+    onRename: () -> Unit,
     onCopy: () -> Unit,
     onMove: () -> Unit,
     onDelete: () -> Unit
@@ -550,6 +614,11 @@ fun FileItemRow(
                 onDismissRequest = { menuExpanded = false }
             ) {
                 DropdownMenuItem(
+                    text = { Text("Rename") },
+                    leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                    onClick = { menuExpanded = false; onRename() }
+                )
+                DropdownMenuItem(
                     text = { Text("Copy") },
                     leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
                     onClick = { menuExpanded = false; onCopy() }
@@ -573,6 +642,7 @@ fun FileItemRow(
 fun FileItemGrid(
     file: File,
     onClick: () -> Unit,
+    onRename: () -> Unit,
     onCopy: () -> Unit,
     onMove: () -> Unit,
     onDelete: () -> Unit
@@ -605,6 +675,10 @@ fun FileItemGrid(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false }
                 ) {
+                    DropdownMenuItem(
+                        text = { Text("Rename") },
+                        onClick = { menuExpanded = false; onRename() }
+                    )
                     DropdownMenuItem(
                         text = { Text("Copy") },
                         onClick = { menuExpanded = false; onCopy() }
@@ -654,4 +728,24 @@ fun formatSize(bytes: Long): String {
     if (mb < 1024) return String.format("%.1f MB", mb)
     val gb = mb / 1024.0
     return String.format("%.1f GB", gb)
+}
+
+fun openFile(context: Context, file: File) {
+    try {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.provider",
+            file
+        )
+        val ext = file.extension.lowercase()
+        val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mimeType)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(Intent.createChooser(intent, "Open with"))
+    } catch (e: Exception) {
+        Toast.makeText(context, "Tidak ada aplikasi untuk membuka file ini", Toast.LENGTH_SHORT).show()
+    }
 }

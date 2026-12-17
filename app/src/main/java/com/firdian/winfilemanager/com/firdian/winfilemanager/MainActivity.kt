@@ -13,8 +13,10 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -34,6 +36,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,7 +78,7 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            var isDarkMode by remember { mutableStateOf(false) } // Default Light Mode seperti di gambar
+            var isDarkMode by remember { mutableStateOf(false) }
             WinFileManagerTheme(darkTheme = isDarkMode) {
                 TabletFilesApp(
                     isDarkMode = isDarkMode,
@@ -103,6 +107,9 @@ fun TabletFilesApp(
     var isGridView by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
 
+    // State Pilihan Mouse (Single Click = Select, Double Click = Open)
+    var selectedFile by remember { mutableStateOf<File?>(null) }
+
     // State Clipboard & Dialog
     var clipboard by remember { mutableStateOf<FileClipboard?>(null) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
@@ -117,6 +124,7 @@ fun TabletFilesApp(
     val cardBg = if (isDarkMode) Color(0xFF2B2B2B) else Color(0xFFFFFFFF)
     val borderColor = if (isDarkMode) Color(0xFF3A3A3A) else Color(0xFFE1E5EC)
     val accentBlue = Color(0xFF0067C0)
+    val selectedBg = if (isDarkMode) Color(0xFF004578) else Color(0xFFE3F2FD)
 
     val pinnedItems = remember {
         listOf(
@@ -134,18 +142,18 @@ fun TabletFilesApp(
             if (it.id == activeTab.id) it.copy(isHome = isHome, dir = dir) else it
         }
         searchQuery = ""
+        selectedFile = null
     }
 
     val storageInfo = remember(refreshTrigger) { getStorageSummary(rootDir) }
 
     val recentFiles = remember(refreshTrigger) {
-        val candidates = listOf(File(rootDir, "Download"), File(rootDir, "Documents"))
+        listOf(File(rootDir, "Download"), File(rootDir, "Documents"))
             .filter { it.exists() && it.isDirectory }
             .flatMap { it.listFiles()?.toList() ?: emptyList() }
             .filter { it.isFile }
             .sortedByDescending { it.lastModified() }
             .take(8)
-        candidates
     }
 
     val folderFiles = remember(activeTab.dir, activeTab.isHome, refreshTrigger) {
@@ -188,7 +196,7 @@ fun TabletFilesApp(
                         modifier = Modifier
                             .height(34.dp)
                             .widthIn(min = 120.dp, max = 200.dp)
-                            .clickable { activeTabId = tab.id; searchQuery = "" }
+                            .clickable { activeTabId = tab.id; searchQuery = ""; selectedFile = null }
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp),
@@ -217,6 +225,7 @@ fun TabletFilesApp(
                                         if (activeTabId == tab.id) {
                                             activeTabId = remaining.last().id
                                         }
+                                        selectedFile = null
                                     },
                                     modifier = Modifier.size(20.dp)
                                 ) {
@@ -233,6 +242,7 @@ fun TabletFilesApp(
                     val newTab = ExplorerTab(id = nextTabId++, isHome = true, dir = rootDir)
                     tabs = tabs + newTab
                     activeTabId = newTab.id
+                    selectedFile = null
                 },
                 modifier = Modifier.size(32.dp)
             ) {
@@ -329,7 +339,6 @@ fun TabletFilesApp(
 
                 Spacer(modifier = Modifier.width(8.dp))
 
-                // Search Box (Hanya aktif di dalam folder / atau filter cepat)
                 if (!activeTab.isHome) {
                     OutlinedTextField(
                         value = searchQuery,
@@ -357,7 +366,7 @@ fun TabletFilesApp(
             }
         }
 
-        // 3. BODY UTAMA 2-PANEL (SIDEBAR KIRI PERMANEN + KONTEN KANAN)
+        // 3. BODY UTAMA 2-PANEL
         Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
             // --- PANEL KIRI: SIDEBAR PERMANEN ---
             Column(
@@ -438,9 +447,10 @@ fun TabletFilesApp(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
+                    .clickable { selectedFile = null }
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // Clipboard Bar (Muncul saat Copy / Move aktif)
+                    // Clipboard Bar
                     clipboard?.let { clip ->
                         Row(
                             modifier = Modifier
@@ -490,7 +500,7 @@ fun TabletFilesApp(
                     }
 
                     if (activeTab.isHome) {
-                        // ===== HALAMAN HOME (PERSIS SEPERTI GAMBAR) =====
+                        // ===== HALAMAN HOME (DOUBLE CLICK UNTUK BUKA) =====
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -505,7 +515,6 @@ fun TabletFilesApp(
                                 modifier = Modifier.padding(bottom = 12.dp)
                             )
 
-                            // Grid Kartu Quick Access
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 pinnedItems.chunked(3).forEach { rowItems ->
                                     Row(
@@ -513,12 +522,15 @@ fun TabletFilesApp(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         rowItems.forEach { item ->
+                                            val isSelected = selectedFile?.absolutePath == item.dir.absolutePath
                                             QuickAccessCard(
                                                 item = item,
-                                                cardBg = cardBg,
-                                                borderColor = borderColor,
+                                                isSelected = isSelected,
+                                                cardBg = if (isSelected) selectedBg else cardBg,
+                                                borderColor = if (isSelected) accentBlue else borderColor,
                                                 modifier = Modifier.weight(1f),
-                                                onClick = {
+                                                onClick = { selectedFile = item.dir },
+                                                onDoubleClick = {
                                                     if (!item.dir.exists()) item.dir.mkdirs()
                                                     updateActiveTab(false, item.dir)
                                                 }
@@ -538,14 +550,18 @@ fun TabletFilesApp(
                                 modifier = Modifier.padding(bottom = 12.dp)
                             )
 
-                            // Kartu Drive dengan Progress Bar Biru
+                            val isDriveSelected = selectedFile?.absolutePath == rootDir.absolutePath
+                            @OptIn(ExperimentalFoundationApi::class)
                             Surface(
-                                color = cardBg,
+                                color = if (isDriveSelected) selectedBg else cardBg,
                                 shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, borderColor),
+                                border = BorderStroke(1.dp, if (isDriveSelected) accentBlue else borderColor),
                                 modifier = Modifier
                                     .widthIn(min = 260.dp, max = 340.dp)
-                                    .clickable { updateActiveTab(false, rootDir) }
+                                    .combinedClickable(
+                                        onClick = { selectedFile = rootDir },
+                                        onDoubleClick = { updateActiveTab(false, rootDir) }
+                                    )
                             ) {
                                 Row(
                                     modifier = Modifier.padding(14.dp),
@@ -602,11 +618,17 @@ fun TabletFilesApp(
                                 )
                             } else {
                                 recentFiles.forEach { file ->
+                                    val isRecentSelected = selectedFile?.absolutePath == file.absolutePath
+                                    @OptIn(ExperimentalFoundationApi::class)
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(6.dp))
-                                            .clickable { openFile(context, file) }
+                                            .background(if (isRecentSelected) selectedBg else Color.Transparent)
+                                            .combinedClickable(
+                                                onClick = { selectedFile = file },
+                                                onDoubleClick = { openFile(context, file) }
+                                            )
                                             .padding(horizontal = 8.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
@@ -634,7 +656,7 @@ fun TabletFilesApp(
                             }
                         }
                     } else {
-                        // ===== HALAMAN ISI FOLDER =====
+                        // ===== HALAMAN ISI FOLDER (DOUBLE CLICK = BUKA, RIGHT CLICK = MENU) =====
                         if (isGridView) {
                             LazyVerticalGrid(
                                 columns = GridCells.Adaptive(minSize = 120.dp),
@@ -644,11 +666,14 @@ fun TabletFilesApp(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 items(displayedFiles) { file ->
+                                    val isSelected = selectedFile?.absolutePath == file.absolutePath
                                     FileItemGrid(
                                         file = file,
-                                        cardBg = cardBg,
-                                        borderColor = borderColor,
-                                        onClick = {
+                                        isSelected = isSelected,
+                                        cardBg = if (isSelected) selectedBg else cardBg,
+                                        borderColor = if (isSelected) accentBlue else borderColor,
+                                        onClick = { selectedFile = file },
+                                        onDoubleClick = {
                                             if (file.isDirectory) updateActiveTab(false, file)
                                             else openFile(context, file)
                                         },
@@ -666,11 +691,14 @@ fun TabletFilesApp(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 items(displayedFiles) { file ->
+                                    val isSelected = selectedFile?.absolutePath == file.absolutePath
                                     FileItemRow(
                                         file = file,
-                                        cardBg = cardBg,
-                                        borderColor = borderColor,
-                                        onClick = {
+                                        isSelected = isSelected,
+                                        cardBg = if (isSelected) selectedBg else cardBg,
+                                        borderColor = if (isSelected) accentBlue else borderColor,
+                                        onClick = { selectedFile = file },
+                                        onDoubleClick = {
                                             if (file.isDirectory) updateActiveTab(false, file)
                                             else openFile(context, file)
                                         },
@@ -682,6 +710,27 @@ fun TabletFilesApp(
                                 }
                             }
                         }
+                    }
+
+                    // Status Bar Bawah
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(cardBg)
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        val statusText = when {
+                            activeTab.isHome && selectedFile != null -> "Selected: ${selectedFile?.name} (Double-click to open)"
+                            activeTab.isHome -> "Double-click folder or file to open"
+                            selectedFile != null -> "${displayedFiles.size} items  |  Selected: ${selectedFile?.name}"
+                            else -> "${displayedFiles.size} items"
+                        }
+                        Text(
+                            text = statusText,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
                     }
                 }
             }
@@ -729,7 +778,10 @@ fun TabletFilesApp(
                 TextButton(onClick = {
                     val deleted = if (target.isDirectory) target.deleteRecursively() else target.delete()
                     Toast.makeText(context, if (deleted) "Berhasil dihapus" else "Gagal menghapus", Toast.LENGTH_SHORT).show()
-                    if (deleted) refreshTrigger++
+                    if (deleted) {
+                        if (selectedFile?.absolutePath == target.absolutePath) selectedFile = null
+                        refreshTrigger++
+                    }
                     fileToDelete = null
                 }) { Text("Delete", color = Color(0xFFE53935)) }
             },
@@ -756,9 +808,13 @@ fun TabletFilesApp(
                 TextButton(onClick = {
                     val trimmed = renameText.trim()
                     if (trimmed.isNotEmpty() && trimmed != target.name) {
-                        val renamed = target.renameTo(File(target.parentFile, trimmed))
+                        val newFile = File(target.parentFile, trimmed)
+                        val renamed = target.renameTo(newFile)
                         Toast.makeText(context, if (renamed) "Berhasil diubah" else "Gagal mengubah nama", Toast.LENGTH_SHORT).show()
-                        if (renamed) refreshTrigger++
+                        if (renamed) {
+                            if (selectedFile?.absolutePath == target.absolutePath) selectedFile = newFile
+                            refreshTrigger++
+                        }
                     }
                     fileToRename = null
                 }) { Text("Save") }
@@ -810,21 +866,27 @@ fun SidebarRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun QuickAccessCard(
     item: PinnedItem,
+    isSelected: Boolean,
     cardBg: Color,
     borderColor: Color,
     modifier: Modifier = Modifier,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onDoubleClick: () -> Unit
 ) {
     Surface(
         color = cardBg,
         shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, borderColor),
+        border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
         modifier = modifier
             .height(90.dp)
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onDoubleClick = onDoubleClick
+            )
     ) {
         Box(modifier = Modifier.fillMaxSize().padding(10.dp)) {
             Icon(
@@ -845,12 +907,15 @@ fun QuickAccessCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FileItemRow(
     file: File,
+    isSelected: Boolean,
     cardBg: Color,
     borderColor: Color,
     onClick: () -> Unit,
+    onDoubleClick: () -> Unit,
     onRename: () -> Unit,
     onCopy: () -> Unit,
     onMove: () -> Unit,
@@ -861,8 +926,24 @@ fun FileItemRow(
     Surface(
         color = cardBg,
         shape = RoundedCornerShape(6.dp),
-        border = BorderStroke(1.dp, borderColor),
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
+        border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.buttons.isSecondaryPressed) {
+                            onClick()
+                            menuExpanded = true
+                        }
+                    }
+                }
+            }
+            .combinedClickable(
+                onClick = onClick,
+                onDoubleClick = onDoubleClick
+            )
     ) {
         Row(
             modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
@@ -894,6 +975,7 @@ fun FileItemRow(
                     Icon(Icons.Rounded.MoreVert, contentDescription = "Options")
                 }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    DropdownMenuItem(text = { Text("Open") }, onClick = { menuExpanded = false; onDoubleClick() })
                     DropdownMenuItem(text = { Text("Rename") }, onClick = { menuExpanded = false; onRename() })
                     DropdownMenuItem(text = { Text("Copy") }, onClick = { menuExpanded = false; onCopy() })
                     DropdownMenuItem(text = { Text("Move") }, onClick = { menuExpanded = false; onMove() })
@@ -904,12 +986,15 @@ fun FileItemRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FileItemGrid(
     file: File,
+    isSelected: Boolean,
     cardBg: Color,
     borderColor: Color,
     onClick: () -> Unit,
+    onDoubleClick: () -> Unit,
     onRename: () -> Unit,
     onCopy: () -> Unit,
     onMove: () -> Unit,
@@ -920,8 +1005,23 @@ fun FileItemGrid(
     Surface(
         color = cardBg,
         shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, borderColor),
-        modifier = Modifier.clickable(onClick = onClick)
+        border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
+        modifier = Modifier
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.buttons.isSecondaryPressed) {
+                            onClick()
+                            menuExpanded = true
+                        }
+                    }
+                }
+            }
+            .combinedClickable(
+                onClick = onClick,
+                onDoubleClick = onDoubleClick
+            )
     ) {
         Column(
             modifier = Modifier.padding(10.dp),
@@ -939,6 +1039,7 @@ fun FileItemGrid(
                         Icon(Icons.Rounded.MoreVert, contentDescription = "Options", modifier = Modifier.size(16.dp))
                     }
                     DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                        DropdownMenuItem(text = { Text("Open") }, onClick = { menuExpanded = false; onDoubleClick() })
                         DropdownMenuItem(text = { Text("Rename") }, onClick = { menuExpanded = false; onRename() })
                         DropdownMenuItem(text = { Text("Copy") }, onClick = { menuExpanded = false; onCopy() })
                         DropdownMenuItem(text = { Text("Move") }, onClick = { menuExpanded = false; onMove() })

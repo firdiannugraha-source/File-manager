@@ -43,6 +43,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
@@ -109,6 +110,25 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/**
+ * Helper: membedakan klik Mouse vs sentuhan Touchscreen.
+ * - Touch: 1x tap langsung jalankan onOpen (tidak perlu double tap)
+ * - Mouse: 1x klik jalankan onSelect, 2x klik jalankan onOpen
+ */
+fun Modifier.adaptiveItemPointer(
+    onPointerTypeDetected: (PointerType) -> Unit
+): Modifier = this.pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val firstChange = event.changes.firstOrNull()
+            if (firstChange != null && firstChange.pressed) {
+                onPointerTypeDetected(firstChange.type)
+            }
+        }
+    }
+}
+
 @Composable
 fun TabletFilesApp(
     isDarkMode: Boolean,
@@ -131,7 +151,7 @@ fun TabletFilesApp(
     var showSearchBarCompact by remember { mutableStateOf(false) }
     var sortOption by remember { mutableStateOf(SortOption.NAME_ASC) }
 
-    // State Multi-Select & Kotak Blok (khusus Mouse)
+    // State Multi-Select & Kotak Blok (Marquee Selection - khusus Mouse)
     var selectedFiles by remember { mutableStateOf<Set<File>>(emptySet()) }
     val itemBounds = remember { mutableStateMapOf<File, Rect>() }
     var isDraggingBox by remember { mutableStateOf(false) }
@@ -250,7 +270,6 @@ fun TabletFilesApp(
         else folderFiles.filter { it.name.contains(searchQuery, ignoreCase = true) }
     }
 
-    // Komponen isi Sidebar (dipakai ulang untuk mode Drawer & mode Permanen)
     @Composable
     fun SidebarContent(onItemSelected: () -> Unit = {}) {
         Column(
@@ -560,7 +579,6 @@ fun TabletFilesApp(
                             }
                         }
 
-                        // Baris Search terpisah khusus mode Portrait
                         if (isCompact && !activeTab.isHome && showSearchBarCompact) {
                             OutlinedTextField(
                                 value = searchQuery,
@@ -592,13 +610,62 @@ fun TabletFilesApp(
                         }
                     }
 
-                    // --- PANEL KONTEN KANAN ---
+                    // --- PANEL KONTEN KANAN (DRAG BOX DI-TANGKAP DI PointerEventPass.Initial) ---
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
                             .onGloballyPositioned { coords ->
                                 containerOffsetInRoot = coords.boundsInRoot().topLeft
+                            }
+                            .pointerInput(activeTab.isHome, displayedFiles) {
+                                if (!activeTab.isHome) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(
+                                            requireUnconsumed = false,
+                                            pass = PointerEventPass.Initial
+                                        )
+                                        // Hanya aktif jika menggunakan MOUSE dan tombol kiri ditahan
+                                        if (down.type == PointerType.Mouse && currentEvent.buttons.isPrimaryPressed) {
+                                            val startRoot = down.position + containerOffsetInRoot
+                                            var startedDragging = false
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                if (!change.pressed) {
+                                                    if (startedDragging) {
+                                                        change.consume()
+                                                    }
+                                                    isDraggingBox = false
+                                                    break
+                                                }
+                                                val currentRoot = change.position + containerOffsetInRoot
+                                                val distance = (currentRoot - startRoot).getDistance()
+                                                if (!startedDragging && distance > 10f) {
+                                                    startedDragging = true
+                                                    isDraggingBox = true
+                                                    dragStartInRoot = startRoot
+                                                    dragCurrentInRoot = currentRoot
+                                                    selectedFiles = emptySet()
+                                                }
+                                                if (startedDragging) {
+                                                    change.consume()
+                                                    dragCurrentInRoot = currentRoot
+                                                    val selectionRect = Rect(
+                                                        left = min(dragStartInRoot.x, dragCurrentInRoot.x),
+                                                        top = min(dragStartInRoot.y, dragCurrentInRoot.y),
+                                                        right = maxOf(dragStartInRoot.x, dragCurrentInRoot.x),
+                                                        bottom = maxOf(dragStartInRoot.y, dragCurrentInRoot.y)
+                                                    )
+                                                    selectedFiles = displayedFiles.filter { file ->
+                                                        val bounds = itemBounds[file]
+                                                        bounds != null && selectionRect.overlaps(bounds)
+                                                    }.toSet()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                     ) {
                         Surface(
@@ -614,48 +681,6 @@ fun TabletFilesApp(
                                             if (event.buttons.isSecondaryPressed) {
                                                 showSortSubmenu = false
                                                 showBgMenu = true
-                                            }
-                                        }
-                                    }
-                                }
-                                .pointerInput(activeTab.isHome, displayedFiles) {
-                                    if (!activeTab.isHome) {
-                                        awaitEachGesture {
-                                            val down = awaitFirstDown(requireUnconsumed = false)
-                                            val isMouse = down.type == PointerType.Mouse
-                                            if (isMouse && currentEvent.buttons.isPrimaryPressed) {
-                                                val startRoot = down.position + containerOffsetInRoot
-                                                var startedDragging = false
-                                                while (true) {
-                                                    val event = awaitPointerEvent()
-                                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                                    if (!change.pressed) {
-                                                        isDraggingBox = false
-                                                        break
-                                                    }
-                                                    val currentRoot = change.position + containerOffsetInRoot
-                                                    val distance = (currentRoot - startRoot).getDistance()
-                                                    if (!startedDragging && distance > 8f) {
-                                                        startedDragging = true
-                                                        isDraggingBox = true
-                                                        dragStartInRoot = startRoot
-                                                        selectedFiles = emptySet()
-                                                    }
-                                                    if (startedDragging) {
-                                                        change.consume()
-                                                        dragCurrentInRoot = currentRoot
-                                                        val selectionRect = Rect(
-                                                            left = min(dragStartInRoot.x, dragCurrentInRoot.x),
-                                                            top = min(dragStartInRoot.y, dragCurrentInRoot.y),
-                                                            right = maxOf(dragStartInRoot.x, dragCurrentInRoot.x),
-                                                            bottom = maxOf(dragStartInRoot.y, dragCurrentInRoot.y)
-                                                        )
-                                                        selectedFiles = displayedFiles.filter { file ->
-                                                            val bounds = itemBounds[file]
-                                                            bounds != null && selectionRect.overlaps(bounds)
-                                                        }.toSet()
-                                                    }
-                                                }
                                             }
                                         }
                                     }
@@ -731,7 +756,7 @@ fun TabletFilesApp(
                                 }
 
                                 if (activeTab.isHome) {
-                                    // ===== HALAMAN HOME (RESPONSIF 2 KOLOM DI PORTRAIT, 3 KOLOM DI LANDSCAPE) =====
+                                    // ===== HALAMAN HOME =====
                                     Column(
                                         modifier = Modifier
                                             .fillMaxSize()
@@ -761,8 +786,8 @@ fun TabletFilesApp(
                                                             cardBg = if (isSelected) selectedBg else cardBg,
                                                             borderColor = if (isSelected) accentBlue else borderColor,
                                                             modifier = Modifier.weight(1f),
-                                                            onClick = { selectedFiles = setOf(item.dir) },
-                                                            onDoubleClick = {
+                                                            onSelect = { selectedFiles = setOf(item.dir) },
+                                                            onOpen = {
                                                                 if (!item.dir.exists()) item.dir.mkdirs()
                                                                 updateActiveTab(false, item.dir)
                                                             }
@@ -783,6 +808,7 @@ fun TabletFilesApp(
                                         )
 
                                         val isDriveSelected = selectedFiles.any { it.absolutePath == rootDir.absolutePath }
+                                        var drivePointerType by remember { mutableStateOf(PointerType.Touch) }
                                         @OptIn(ExperimentalFoundationApi::class)
                                         Surface(
                                             color = if (isDriveSelected) selectedBg else cardBg,
@@ -793,8 +819,15 @@ fun TabletFilesApp(
                                                     if (isCompact) Modifier.fillMaxWidth()
                                                     else Modifier.widthIn(min = 260.dp, max = 340.dp)
                                                 )
+                                                .adaptiveItemPointer { drivePointerType = it }
                                                 .combinedClickable(
-                                                    onClick = { selectedFiles = setOf(rootDir) },
+                                                    onClick = {
+                                                        if (drivePointerType == PointerType.Mouse) {
+                                                            selectedFiles = setOf(rootDir)
+                                                        } else {
+                                                            updateActiveTab(false, rootDir)
+                                                        }
+                                                    },
                                                     onDoubleClick = { updateActiveTab(false, rootDir) }
                                                 )
                                         ) {
@@ -854,14 +887,22 @@ fun TabletFilesApp(
                                         } else {
                                             recentFiles.forEach { file ->
                                                 val isRecentSelected = selectedFiles.any { it.absolutePath == file.absolutePath }
+                                                var recentPointerType by remember { mutableStateOf(PointerType.Touch) }
                                                 @OptIn(ExperimentalFoundationApi::class)
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .clip(RoundedCornerShape(6.dp))
                                                         .background(if (isRecentSelected) selectedBg else Color.Transparent)
+                                                        .adaptiveItemPointer { recentPointerType = it }
                                                         .combinedClickable(
-                                                            onClick = { selectedFiles = setOf(file) },
+                                                            onClick = {
+                                                                if (recentPointerType == PointerType.Mouse) {
+                                                                    selectedFiles = setOf(file)
+                                                                } else {
+                                                                    openFile(context, file)
+                                                                }
+                                                            },
                                                             onDoubleClick = { openFile(context, file) }
                                                         )
                                                         .padding(horizontal = 8.dp, vertical = 8.dp),
@@ -909,8 +950,8 @@ fun TabletFilesApp(
                                                     cardBg = if (isSelected) selectedBg else cardBg,
                                                     borderColor = if (isSelected) accentBlue else borderColor,
                                                     onBoundsChanged = { rect -> itemBounds[file] = rect },
-                                                    onClick = { selectedFiles = setOf(file) },
-                                                    onDoubleClick = {
+                                                    onSelect = { selectedFiles = setOf(file) },
+                                                    onOpen = {
                                                         if (file.isDirectory) updateActiveTab(false, file)
                                                         else openFile(context, file)
                                                     },
@@ -947,8 +988,8 @@ fun TabletFilesApp(
                                                     cardBg = if (isSelected) selectedBg else cardBg,
                                                     borderColor = if (isSelected) accentBlue else borderColor,
                                                     onBoundsChanged = { rect -> itemBounds[file] = rect },
-                                                    onClick = { selectedFiles = setOf(file) },
-                                                    onDoubleClick = {
+                                                    onSelect = { selectedFiles = setOf(file) },
+                                                    onOpen = {
                                                         if (file.isDirectory) updateActiveTab(false, file)
                                                         else openFile(context, file)
                                                     },
@@ -983,8 +1024,8 @@ fun TabletFilesApp(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     val statusText = when {
-                                        activeTab.isHome && selectedFiles.isNotEmpty() -> "Selected: ${selectedFiles.first().name} (2x klik buka)"
-                                        activeTab.isHome -> "Double-click untuk membuka"
+                                        activeTab.isHome && selectedFiles.isNotEmpty() -> "Selected: ${selectedFiles.first().name}"
+                                        activeTab.isHome -> "Tap untuk membuka (Touch)  |  2x klik (Mouse)"
                                         selectedFiles.size > 1 -> "${displayedFiles.size} items  |  ${selectedFiles.size} dipilih"
                                         selectedFiles.size == 1 -> "${displayedFiles.size} items  |  ${selectedFiles.first().name}"
                                         else -> "${displayedFiles.size} items  |  Sort: ${sortOption.label}"
@@ -1000,7 +1041,7 @@ fun TabletFilesApp(
                             }
                         }
 
-                        // Kotak Seleksi Biru (khusus Mouse)
+                        // Kotak Seleksi Biru (Marquee / Drag Box)
                         if (isDraggingBox) {
                             Canvas(modifier = Modifier.fillMaxSize()) {
                                 val localStart = dragStartInRoot - containerOffsetInRoot
@@ -1321,18 +1362,23 @@ fun QuickAccessCard(
     cardBg: Color,
     borderColor: Color,
     modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-    onDoubleClick: () -> Unit
+    onSelect: () -> Unit,
+    onOpen: () -> Unit
 ) {
+    var pointerType by remember { mutableStateOf(PointerType.Touch) }
+
     Surface(
         color = cardBg,
         shape = RoundedCornerShape(8.dp),
         border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
         modifier = modifier
             .height(90.dp)
+            .adaptiveItemPointer { pointerType = it }
             .combinedClickable(
-                onClick = onClick,
-                onDoubleClick = onDoubleClick
+                onClick = {
+                    if (pointerType == PointerType.Mouse) onSelect() else onOpen()
+                },
+                onDoubleClick = onOpen
             )
     ) {
         Box(modifier = Modifier.fillMaxSize().padding(10.dp)) {
@@ -1362,8 +1408,8 @@ fun FileItemRow(
     cardBg: Color,
     borderColor: Color,
     onBoundsChanged: (Rect) -> Unit,
-    onClick: () -> Unit,
-    onDoubleClick: () -> Unit,
+    onSelect: () -> Unit,
+    onOpen: () -> Unit,
     onContextTrigger: () -> Unit,
     onRename: () -> Unit,
     onCopy: () -> Unit,
@@ -1371,6 +1417,7 @@ fun FileItemRow(
     onDelete: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    var pointerType by remember { mutableStateOf(PointerType.Touch) }
 
     Surface(
         color = cardBg,
@@ -1379,6 +1426,7 @@ fun FileItemRow(
         modifier = Modifier
             .fillMaxWidth()
             .onGloballyPositioned { coords -> onBoundsChanged(coords.boundsInRoot()) }
+            .adaptiveItemPointer { pointerType = it }
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
@@ -1391,8 +1439,10 @@ fun FileItemRow(
                 }
             }
             .combinedClickable(
-                onClick = onClick,
-                onDoubleClick = onDoubleClick,
+                onClick = {
+                    if (pointerType == PointerType.Mouse) onSelect() else onOpen()
+                },
+                onDoubleClick = onOpen,
                 onLongClick = {
                     onContextTrigger()
                     menuExpanded = true
@@ -1429,7 +1479,7 @@ fun FileItemRow(
                     Icon(Icons.Rounded.MoreVert, contentDescription = "Options")
                 }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                    DropdownMenuItem(text = { Text("Open") }, onClick = { menuExpanded = false; onDoubleClick() })
+                    DropdownMenuItem(text = { Text("Open") }, onClick = { menuExpanded = false; onOpen() })
                     DropdownMenuItem(text = { Text("Rename") }, onClick = { menuExpanded = false; onRename() })
                     DropdownMenuItem(text = { Text("Copy") }, onClick = { menuExpanded = false; onCopy() })
                     DropdownMenuItem(text = { Text("Move") }, onClick = { menuExpanded = false; onMove() })
@@ -1448,8 +1498,8 @@ fun FileItemGrid(
     cardBg: Color,
     borderColor: Color,
     onBoundsChanged: (Rect) -> Unit,
-    onClick: () -> Unit,
-    onDoubleClick: () -> Unit,
+    onSelect: () -> Unit,
+    onOpen: () -> Unit,
     onContextTrigger: () -> Unit,
     onRename: () -> Unit,
     onCopy: () -> Unit,
@@ -1457,6 +1507,7 @@ fun FileItemGrid(
     onDelete: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    var pointerType by remember { mutableStateOf(PointerType.Touch) }
 
     Surface(
         color = cardBg,
@@ -1464,6 +1515,7 @@ fun FileItemGrid(
         border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
         modifier = Modifier
             .onGloballyPositioned { coords -> onBoundsChanged(coords.boundsInRoot()) }
+            .adaptiveItemPointer { pointerType = it }
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
@@ -1476,8 +1528,10 @@ fun FileItemGrid(
                 }
             }
             .combinedClickable(
-                onClick = onClick,
-                onDoubleClick = onDoubleClick,
+                onClick = {
+                    if (pointerType == PointerType.Mouse) onSelect() else onOpen()
+                },
+                onDoubleClick = onOpen,
                 onLongClick = {
                     onContextTrigger()
                     menuExpanded = true
@@ -1500,7 +1554,7 @@ fun FileItemGrid(
                         Icon(Icons.Rounded.MoreVert, contentDescription = "Options", modifier = Modifier.size(16.dp))
                     }
                     DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                        DropdownMenuItem(text = { Text("Open") }, onClick = { menuExpanded = false; onDoubleClick() })
+                        DropdownMenuItem(text = { Text("Open") }, onClick = { menuExpanded = false; onOpen() })
                         DropdownMenuItem(text = { Text("Rename") }, onClick = { menuExpanded = false; onRename() })
                         DropdownMenuItem(text = { Text("Copy") }, onClick = { menuExpanded = false; onCopy() })
                         DropdownMenuItem(text = { Text("Move") }, onClick = { menuExpanded = false; onMove() })

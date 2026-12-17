@@ -12,15 +12,19 @@ import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -37,19 +41,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.firdian.winfilemanager.ui.theme.WinFileManagerTheme
-import kotlinx.coroutines.launch
 import java.io.File
 
 enum class ClipboardAction { COPY, MOVE }
 
-data class FileClipboard(
-    val file: File,
-    val action: ClipboardAction
+data class FileClipboard(val file: File, val action: ClipboardAction)
+
+data class ExplorerTab(
+    val id: Int,
+    val isHome: Boolean = true,
+    val dir: File
 )
 
-data class QuickAccessItem(
+data class PinnedItem(
     val label: String,
     val icon: ImageVector,
+    val iconTint: Color,
     val dir: File
 )
 
@@ -57,7 +64,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Minta izin All Files Access di Android 11+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             if (!Environment.isExternalStorageManager()) {
                 val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
@@ -68,9 +74,9 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            var isDarkMode by remember { mutableStateOf(true) }
+            var isDarkMode by remember { mutableStateOf(false) } // Default Light Mode seperti di gambar
             WinFileManagerTheme(darkTheme = isDarkMode) {
-                FileExplorerApp(
+                TabletFilesApp(
                     isDarkMode = isDarkMode,
                     onToggleTheme = { isDarkMode = !isDarkMode }
                 )
@@ -79,24 +85,25 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FileExplorerApp(
+fun TabletFilesApp(
     isDarkMode: Boolean,
     onToggleTheme: () -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
-
     val rootDir = remember { Environment.getExternalStorageDirectory() }
-    var currentDir by remember { mutableStateOf(rootDir) }
-    var refreshTrigger by remember { mutableStateOf(0) }
 
+    // Manajemen Multi-Tab
+    var nextTabId by remember { mutableStateOf(2) }
+    var tabs by remember { mutableStateOf(listOf(ExplorerTab(id = 1, isHome = true, dir = rootDir))) }
+    var activeTabId by remember { mutableStateOf(1) }
+    val activeTab = tabs.find { it.id == activeTabId } ?: tabs.first()
+
+    var refreshTrigger by remember { mutableStateOf(0) }
     var isGridView by remember { mutableStateOf(false) }
-    var isSearchActive by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
 
+    // State Clipboard & Dialog
     var clipboard by remember { mutableStateOf<FileClipboard?>(null) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
@@ -104,350 +111,579 @@ fun FileExplorerApp(
     var fileToRename by remember { mutableStateOf<File?>(null) }
     var renameText by remember { mutableStateOf("") }
 
-    val quickAccessItems = remember {
+    // Palet warna lembut ala Windows 11 / Files App
+    val windowBg = if (isDarkMode) Color(0xFF1C1C1C) else Color(0xFFF3F5F9)
+    val sidebarBg = if (isDarkMode) Color(0xFF202020) else Color(0xFFECEFF4)
+    val cardBg = if (isDarkMode) Color(0xFF2B2B2B) else Color(0xFFFFFFFF)
+    val borderColor = if (isDarkMode) Color(0xFF3A3A3A) else Color(0xFFE1E5EC)
+    val accentBlue = Color(0xFF0067C0)
+
+    val pinnedItems = remember {
         listOf(
-            QuickAccessItem("Internal Storage", Icons.Rounded.PhoneAndroid, rootDir),
-            QuickAccessItem("Downloads", Icons.Rounded.Download, File(rootDir, "Download")),
-            QuickAccessItem("Documents", Icons.Rounded.Description, File(rootDir, "Documents")),
-            QuickAccessItem("Pictures", Icons.Rounded.Image, File(rootDir, "Pictures")),
-            QuickAccessItem("Videos", Icons.Rounded.VideoFile, File(rootDir, "Movies")),
-            QuickAccessItem("Music", Icons.Rounded.AudioFile, File(rootDir, "Music"))
+            PinnedItem("Internal", Icons.Rounded.PhoneAndroid, Color(0xFF00A2ED), rootDir),
+            PinnedItem("Downloads", Icons.Rounded.Download, Color(0xFF26A69A), File(rootDir, "Download")),
+            PinnedItem("Documents", Icons.Rounded.Description, Color(0xFF5C6BC0), File(rootDir, "Documents")),
+            PinnedItem("Pictures", Icons.Rounded.Image, Color(0xFF0288D1), File(rootDir, "Pictures")),
+            PinnedItem("Music", Icons.Rounded.MusicNote, Color(0xFFE65100), File(rootDir, "Music")),
+            PinnedItem("Videos", Icons.Rounded.VideoLibrary, Color(0xFF7B1FA2), File(rootDir, "Movies"))
         )
     }
 
-    val allFiles = remember(currentDir, refreshTrigger) {
-        currentDir.listFiles()?.sortedWith(
-            compareBy({ !it.isDirectory }, { it.name.lowercase() })
-        ) ?: emptyList()
-    }
-
-    val displayedFiles = remember(allFiles, searchQuery) {
-        if (searchQuery.isBlank()) allFiles
-        else allFiles.filter { it.name.contains(searchQuery, ignoreCase = true) }
+    fun updateActiveTab(isHome: Boolean, dir: File) {
+        tabs = tabs.map {
+            if (it.id == activeTab.id) it.copy(isHome = isHome, dir = dir) else it
+        }
+        searchQuery = ""
     }
 
     val storageInfo = remember(refreshTrigger) { getStorageSummary(rootDir) }
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        drawerContent = {
-            ModalDrawerSheet(
-                modifier = Modifier.width(280.dp),
-                drawerContainerColor = MaterialTheme.colorScheme.surface
+    val recentFiles = remember(refreshTrigger) {
+        val candidates = listOf(File(rootDir, "Download"), File(rootDir, "Documents"))
+            .filter { it.exists() && it.isDirectory }
+            .flatMap { it.listFiles()?.toList() ?: emptyList() }
+            .filter { it.isFile }
+            .sortedByDescending { it.lastModified() }
+            .take(8)
+        candidates
+    }
+
+    val folderFiles = remember(activeTab.dir, activeTab.isHome, refreshTrigger) {
+        if (activeTab.isHome) emptyList()
+        else activeTab.dir.listFiles()?.sortedWith(
+            compareBy({ !it.isDirectory }, { it.name.lowercase() })
+        ) ?: emptyList()
+    }
+
+    val displayedFiles = remember(folderFiles, searchQuery) {
+        if (searchQuery.isBlank()) folderFiles
+        else folderFiles.filter { it.name.contains(searchQuery, ignoreCase = true) }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(sidebarBg)
+    ) {
+        // 1. TAB BAR ALA WINDOWS 11
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(sidebarBg)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LazyRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+                items(tabs, key = { it.id }) { tab ->
+                    val isSelected = tab.id == activeTab.id
+                    val tabTitle = if (tab.isHome) "Home" else if (tab.dir == rootDir) "Internal" else tab.dir.name
+                    Surface(
+                        color = if (isSelected) cardBg else Color.Transparent,
+                        shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 6.dp, bottomEnd = 6.dp),
+                        border = if (isSelected) BorderStroke(1.dp, borderColor) else null,
+                        modifier = Modifier
+                            .height(34.dp)
+                            .widthIn(min = 120.dp, max = 200.dp)
+                            .clickable { activeTabId = tab.id; searchQuery = "" }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (tab.isHome) Icons.Rounded.Home else Icons.Rounded.Folder,
+                                contentDescription = null,
+                                tint = if (tab.isHome) accentBlue else Color(0xFFFFCA28),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = tabTitle,
+                                fontSize = 12.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (tabs.size > 1) {
+                                IconButton(
+                                    onClick = {
+                                        val remaining = tabs.filter { it.id != tab.id }
+                                        tabs = remaining
+                                        if (activeTabId == tab.id) {
+                                            activeTabId = remaining.last().id
+                                        }
+                                    },
+                                    modifier = Modifier.size(20.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Close Tab", modifier = Modifier.size(13.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            IconButton(
+                onClick = {
+                    val newTab = ExplorerTab(id = nextTabId++, isHome = true, dir = rootDir)
+                    tabs = tabs + newTab
+                    activeTabId = newTab.id
+                },
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = "New Tab", modifier = Modifier.size(18.dp))
+            }
+
+            IconButton(onClick = onToggleTheme, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    if (isDarkMode) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                    contentDescription = "Theme",
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        // 2. ADDRESS BAR & TOOLBAR
+        Surface(
+            color = cardBg,
+            border = BorderStroke(1.dp, borderColor),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = {
+                        if (!activeTab.isHome) {
+                            val parent = activeTab.dir.parentFile
+                            if (parent != null && parent.absolutePath.startsWith(rootDir.absolutePath)) {
+                                updateActiveTab(false, parent)
+                            } else {
+                                updateActiveTab(true, rootDir)
+                            }
+                        }
+                    },
+                    enabled = !activeTab.isHome,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(Icons.Rounded.ArrowBack, contentDescription = "Back", modifier = Modifier.size(18.dp))
+                }
+
+                IconButton(
+                    onClick = { updateActiveTab(true, rootDir) },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(Icons.Rounded.Home, contentDescription = "Home", modifier = Modifier.size(18.dp), tint = accentBlue)
+                }
+
+                IconButton(
+                    onClick = { refreshTrigger++ },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", modifier = Modifier.size(18.dp))
+                }
+
+                Spacer(modifier = Modifier.width(6.dp))
+
+                // Breadcrumb Address Pill
+                Surface(
+                    color = windowBg,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, borderColor),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(34.dp)
+                ) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(bottom = 20.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            Icons.Rounded.FolderCopy,
+                            if (activeTab.isHome) Icons.Rounded.Home else Icons.Rounded.Folder,
                             contentDescription = null,
-                            tint = Color(0xFFFFCA28),
-                            modifier = Modifier.size(28.dp)
+                            tint = if (activeTab.isHome) accentBlue else Color(0xFFFFCA28),
+                            modifier = Modifier.size(16.dp)
                         )
-                        Spacer(modifier = Modifier.width(12.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        val pathText = if (activeTab.isHome) "Home"
+                        else "Home > Internal Storage" + activeTab.dir.absolutePath
+                            .removePrefix(rootDir.absolutePath)
+                            .replace("/", " > ")
                         Text(
-                            text = "File Explorer",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
+                            text = pathText,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
-
-                    Text(
-                        text = "Quick Access",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                        modifier = Modifier.padding(start = 8.dp, bottom = 8.dp)
-                    )
-
-                    quickAccessItems.forEach { item ->
-                        val isSelected = currentDir.absolutePath == item.dir.absolutePath
-                        NavigationDrawerItem(
-                            label = { Text(item.label, fontSize = 14.sp) },
-                            icon = { Icon(item.icon, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                            selected = isSelected,
-                            onClick = {
-                                if (!item.dir.exists()) item.dir.mkdirs()
-                                currentDir = item.dir
-                                searchQuery = ""
-                                scope.launch { drawerState.close() }
-                            },
-                            modifier = Modifier.padding(vertical = 2.dp),
-                            shape = RoundedCornerShape(8.dp)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.weight(1f))
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
-
-                    Text(
-                        text = "Internal Storage",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    LinearProgressIndicator(
-                        progress = { storageInfo.usedRatio },
-                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "${storageInfo.freeText} free of ${storageInfo.totalText}",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                    )
-                }
-            }
-        }
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
-        ) {
-            // 1. Top Command Bar (ala Windows 11)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                    Icon(Icons.Rounded.Menu, contentDescription = "Menu")
                 }
 
-                if (isSearchActive) {
+                Spacer(modifier = Modifier.width(8.dp))
+
+                // Search Box (Hanya aktif di dalam folder / atau filter cepat)
+                if (!activeTab.isHome) {
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = { Text("Search in folder...", fontSize = 13.sp) },
+                        placeholder = { Text("Search...", fontSize = 12.sp) },
                         singleLine = true,
-                        modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
-                        shape = RoundedCornerShape(8.dp)
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .width(180.dp)
+                            .height(48.dp)
                     )
-                    IconButton(onClick = {
-                        searchQuery = ""
-                        isSearchActive = false
-                    }) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close Search")
+                    Spacer(modifier = Modifier.width(4.dp))
+                    IconButton(onClick = { showNewFolderDialog = true }, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New Folder", modifier = Modifier.size(18.dp))
                     }
-                } else {
-                    IconButton(
-                        onClick = {
-                            currentDir.parentFile?.let {
-                                if (it.absolutePath.startsWith(rootDir.absolutePath)) {
-                                    currentDir = it
-                                    searchQuery = ""
-                                }
-                            }
-                        },
-                        enabled = currentDir.absolutePath != rootDir.absolutePath
-                    ) {
-                        Icon(Icons.Rounded.ArrowBack, contentDescription = "Back")
-                    }
-
-                    Text(
-                        text = if (currentDir == rootDir) "Internal Storage" else currentDir.name,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 16.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    IconButton(onClick = { isSearchActive = true }) {
-                        Icon(Icons.Rounded.Search, contentDescription = "Search")
-                    }
-                    IconButton(onClick = { showNewFolderDialog = true }) {
-                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New Folder")
-                    }
-                    IconButton(onClick = { isGridView = !isGridView }) {
+                    IconButton(onClick = { isGridView = !isGridView }, modifier = Modifier.size(34.dp)) {
                         Icon(
                             if (isGridView) Icons.Rounded.ViewList else Icons.Rounded.GridView,
-                            contentDescription = "Toggle View"
-                        )
-                    }
-                    IconButton(onClick = onToggleTheme) {
-                        Icon(
-                            if (isDarkMode) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                            contentDescription = "Toggle Theme"
+                            contentDescription = "View",
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
             }
+        }
 
-            // 2. Breadcrumb Path Bar
-            Box(
+        // 3. BODY UTAMA 2-PANEL (SIDEBAR KIRI PERMANEN + KONTEN KANAN)
+        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            // --- PANEL KIRI: SIDEBAR PERMANEN ---
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .width(210.dp)
+                    .fillMaxHeight()
+                    .background(sidebarBg)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 12.dp)
             ) {
-                Text(
-                    text = "This Device > " + currentDir.absolutePath
-                        .removePrefix(rootDir.absolutePath)
-                        .trimStart('/')
-                        .replace("/", " > ")
-                        .ifEmpty { "Internal Storage" },
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                SidebarRow(
+                    label = "Home",
+                    icon = Icons.Rounded.Home,
+                    iconTint = accentBlue,
+                    isSelected = activeTab.isHome,
+                    showPin = false,
+                    selectedBg = cardBg,
+                    onClick = { updateActiveTab(true, rootDir) }
                 )
-            }
 
-            // 3. Clipboard Bar (muncul saat Copy / Move aktif)
-            clipboard?.let { clip ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "${if (clip.action == ClipboardAction.COPY) "Copy" else "Move"}: ${clip.file.name}",
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Row {
-                        TextButton(onClick = { clipboard = null }) {
-                            Text("Cancel", fontSize = 12.sp)
-                        }
-                        Button(
-                            onClick = {
-                                val target = File(currentDir, clip.file.name)
-                                val success = try {
-                                    if (clip.file.absolutePath == target.absolutePath) {
-                                        false
-                                    } else if (clip.action == ClipboardAction.COPY) {
-                                        if (clip.file.isDirectory) clip.file.copyRecursively(target, overwrite = true)
-                                        else { clip.file.copyTo(target, overwrite = true); true }
-                                    } else {
-                                        val moved = clip.file.renameTo(target)
-                                        if (moved) true
-                                        else {
-                                            if (clip.file.isDirectory) {
-                                                clip.file.copyRecursively(target, overwrite = true)
-                                                clip.file.deleteRecursively()
-                                            } else {
-                                                clip.file.copyTo(target, overwrite = true)
-                                                clip.file.delete()
-                                            }
-                                        }
-                                    }
-                                } catch (e: Exception) {
-                                    false
-                                }
-                                Toast.makeText(
-                                    context,
-                                    if (success) "Berhasil ditempel" else "Gagal menempel file",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                                if (success) {
-                                    clipboard = null
-                                    refreshTrigger++
-                                }
-                            },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                        ) {
-                            Text("Paste Here", fontSize = 12.sp)
-                        }
-                    }
-                }
-            }
-
-            // 4. Daftar File & Folder
-            if (isGridView) {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 110.dp),
-                    contentPadding = PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    items(displayedFiles) { file ->
-                        FileItemGrid(
-                            file = file,
-                            onClick = {
-                                if (file.isDirectory) {
-                                    currentDir = file
-                                    searchQuery = ""
-                                } else {
-                                    openFile(context, file)
-                                }
-                            },
-                            onRename = {
-                                fileToRename = file
-                                renameText = file.name
-                            },
-                            onCopy = { clipboard = FileClipboard(file, ClipboardAction.COPY) },
-                            onMove = { clipboard = FileClipboard(file, ClipboardAction.MOVE) },
-                            onDelete = { fileToDelete = file }
-                        )
-                    }
-                }
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    items(displayedFiles) { file ->
-                        FileItemRow(
-                            file = file,
-                            onClick = {
-                                if (file.isDirectory) {
-                                    currentDir = file
-                                    searchQuery = ""
-                                } else {
-                                    openFile(context, file)
-                                }
-                            },
-                            onRename = {
-                                fileToRename = file
-                                renameText = file.name
-                            },
-                            onCopy = { clipboard = FileClipboard(file, ClipboardAction.COPY) },
-                            onMove = { clipboard = FileClipboard(file, ClipboardAction.MOVE) },
-                            onDelete = { fileToDelete = file }
-                        )
-                    }
-                }
-            }
-
-            // 5. Status Bar Bawah
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
+                Spacer(modifier = Modifier.height(14.dp))
                 Text(
-                    text = "${displayedFiles.size} items",
+                    text = "Pinned",
                     fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                    modifier = Modifier.padding(start = 10.dp, bottom = 6.dp)
                 )
+
+                pinnedItems.forEach { item ->
+                    val isSelected = !activeTab.isHome && activeTab.dir.absolutePath == item.dir.absolutePath
+                    SidebarRow(
+                        label = item.label,
+                        icon = item.icon,
+                        iconTint = item.iconTint,
+                        isSelected = isSelected,
+                        showPin = true,
+                        selectedBg = cardBg,
+                        onClick = {
+                            if (!item.dir.exists()) item.dir.mkdirs()
+                            updateActiveTab(false, item.dir)
+                        }
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = "Drives",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                    modifier = Modifier.padding(start = 10.dp, bottom = 6.dp)
+                )
+                SidebarRow(
+                    label = "Internal Storage",
+                    icon = Icons.Rounded.Storage,
+                    iconTint = Color(0xFF455A64),
+                    isSelected = !activeTab.isHome && activeTab.dir.absolutePath == rootDir.absolutePath,
+                    showPin = false,
+                    selectedBg = cardBg,
+                    onClick = { updateActiveTab(false, rootDir) }
+                )
+
+                Spacer(modifier = Modifier.weight(1f))
                 Text(
                     text = "firdian nugraha",
                     fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f),
+                    modifier = Modifier.padding(start = 10.dp, top = 16.dp)
                 )
+            }
+
+            // --- PANEL KANAN: KONTEN UTAMA ---
+            Surface(
+                color = windowBg,
+                shape = RoundedCornerShape(topStart = 12.dp),
+                border = BorderStroke(1.dp, borderColor),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Clipboard Bar (Muncul saat Copy / Move aktif)
+                    clipboard?.let { clip ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(accentBlue.copy(alpha = 0.12f))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${if (clip.action == ClipboardAction.COPY) "Copy" else "Move"}: ${clip.file.name}",
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { clipboard = null }) { Text("Cancel", fontSize = 12.sp) }
+                            Button(
+                                enabled = !activeTab.isHome,
+                                onClick = {
+                                    val target = File(activeTab.dir, clip.file.name)
+                                    val success = try {
+                                        if (clip.file.absolutePath == target.absolutePath) false
+                                        else if (clip.action == ClipboardAction.COPY) {
+                                            if (clip.file.isDirectory) clip.file.copyRecursively(target, true)
+                                            else { clip.file.copyTo(target, true); true }
+                                        } else {
+                                            if (clip.file.renameTo(target)) true
+                                            else {
+                                                if (clip.file.isDirectory) {
+                                                    clip.file.copyRecursively(target, true)
+                                                    clip.file.deleteRecursively()
+                                                } else {
+                                                    clip.file.copyTo(target, true)
+                                                    clip.file.delete()
+                                                }
+                                            }
+                                        }
+                                    } catch (e: Exception) { false }
+                                    Toast.makeText(context, if (success) "Berhasil ditempel" else "Gagal menempel", Toast.LENGTH_SHORT).show()
+                                    if (success) { clipboard = null; refreshTrigger++ }
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) { Text("Paste Here", fontSize = 12.sp) }
+                        }
+                    }
+
+                    if (activeTab.isHome) {
+                        // ===== HALAMAN HOME (PERSIS SEPERTI GAMBAR) =====
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(20.dp)
+                        ) {
+                            Text(
+                                text = "Quick access",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                modifier = Modifier.padding(bottom = 12.dp)
+                            )
+
+                            // Grid Kartu Quick Access
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                pinnedItems.chunked(3).forEach { rowItems ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        rowItems.forEach { item ->
+                                            QuickAccessCard(
+                                                item = item,
+                                                cardBg = cardBg,
+                                                borderColor = borderColor,
+                                                modifier = Modifier.weight(1f),
+                                                onClick = {
+                                                    if (!item.dir.exists()) item.dir.mkdirs()
+                                                    updateActiveTab(false, item.dir)
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(24.dp))
+
+                            Text(
+                                text = "Drives",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                modifier = Modifier.padding(bottom = 12.dp)
+                            )
+
+                            // Kartu Drive dengan Progress Bar Biru
+                            Surface(
+                                color = cardBg,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, borderColor),
+                                modifier = Modifier
+                                    .widthIn(min = 260.dp, max = 340.dp)
+                                    .clickable { updateActiveTab(false, rootDir) }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Storage,
+                                        contentDescription = null,
+                                        tint = Color(0xFF455A64),
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Internal Storage",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        LinearProgressIndicator(
+                                            progress = { storageInfo.usedRatio },
+                                            color = accentBlue,
+                                            trackColor = borderColor,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(6.dp)
+                                                .clip(RoundedCornerShape(3.dp))
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = "${storageInfo.freeText} free of ${storageInfo.totalText}",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(24.dp))
+
+                            Text(
+                                text = "Recent files",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                modifier = Modifier.padding(bottom = 10.dp)
+                            )
+
+                            if (recentFiles.isEmpty()) {
+                                Text(
+                                    text = "Belum ada file terbaru di Downloads atau Documents.",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                                )
+                            } else {
+                                recentFiles.forEach { file ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable { openFile(context, file) }
+                                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.InsertDriveFile,
+                                            contentDescription = null,
+                                            tint = accentBlue,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Text(
+                                            text = file.name,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = file.parentFile?.name ?: "",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // ===== HALAMAN ISI FOLDER =====
+                        if (isGridView) {
+                            LazyVerticalGrid(
+                                columns = GridCells.Adaptive(minSize = 120.dp),
+                                contentPadding = PaddingValues(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                items(displayedFiles) { file ->
+                                    FileItemGrid(
+                                        file = file,
+                                        cardBg = cardBg,
+                                        borderColor = borderColor,
+                                        onClick = {
+                                            if (file.isDirectory) updateActiveTab(false, file)
+                                            else openFile(context, file)
+                                        },
+                                        onRename = { fileToRename = file; renameText = file.name },
+                                        onCopy = { clipboard = FileClipboard(file, ClipboardAction.COPY) },
+                                        onMove = { clipboard = FileClipboard(file, ClipboardAction.MOVE) },
+                                        onDelete = { fileToDelete = file }
+                                    )
+                                }
+                            }
+                        } else {
+                            LazyColumn(
+                                contentPadding = PaddingValues(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                items(displayedFiles) { file ->
+                                    FileItemRow(
+                                        file = file,
+                                        cardBg = cardBg,
+                                        borderColor = borderColor,
+                                        onClick = {
+                                            if (file.isDirectory) updateActiveTab(false, file)
+                                            else openFile(context, file)
+                                        },
+                                        onRename = { fileToRename = file; renameText = file.name },
+                                        onCopy = { clipboard = FileClipboard(file, ClipboardAction.COPY) },
+                                        onMove = { clipboard = FileClipboard(file, ClipboardAction.MOVE) },
+                                        onDelete = { fileToDelete = file }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -469,33 +705,21 @@ fun FileExplorerApp(
                 TextButton(onClick = {
                     val trimmed = newFolderName.trim()
                     if (trimmed.isNotEmpty()) {
-                        val folder = File(currentDir, trimmed)
-                        val created = folder.mkdir()
-                        Toast.makeText(
-                            context,
-                            if (created) "Folder dibuat" else "Gagal membuat folder",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        val created = File(activeTab.dir, trimmed).mkdir()
+                        Toast.makeText(context, if (created) "Folder dibuat" else "Gagal membuat folder", Toast.LENGTH_SHORT).show()
                         if (created) refreshTrigger++
                     }
                     newFolderName = ""
                     showNewFolderDialog = false
-                }) {
-                    Text("Create")
-                }
+                }) { Text("Create") }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    newFolderName = ""
-                    showNewFolderDialog = false
-                }) {
-                    Text("Cancel")
-                }
+                TextButton(onClick = { newFolderName = ""; showNewFolderDialog = false }) { Text("Cancel") }
             }
         )
     }
 
-    // Dialog Konfirmasi Hapus
+    // Dialog Hapus
     fileToDelete?.let { target ->
         AlertDialog(
             onDismissRequest = { fileToDelete = null },
@@ -504,26 +728,18 @@ fun FileExplorerApp(
             confirmButton = {
                 TextButton(onClick = {
                     val deleted = if (target.isDirectory) target.deleteRecursively() else target.delete()
-                    Toast.makeText(
-                        context,
-                        if (deleted) "Berhasil dihapus" else "Gagal menghapus",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    Toast.makeText(context, if (deleted) "Berhasil dihapus" else "Gagal menghapus", Toast.LENGTH_SHORT).show()
                     if (deleted) refreshTrigger++
                     fileToDelete = null
-                }) {
-                    Text("Delete", color = Color(0xFFE53935))
-                }
+                }) { Text("Delete", color = Color(0xFFE53935)) }
             },
             dismissButton = {
-                TextButton(onClick = { fileToDelete = null }) {
-                    Text("Cancel")
-                }
+                TextButton(onClick = { fileToDelete = null }) { Text("Cancel") }
             }
         )
     }
 
-    // Dialog Rename File / Folder
+    // Dialog Rename
     fileToRename?.let { target ->
         AlertDialog(
             onDismissRequest = { fileToRename = null },
@@ -540,32 +756,100 @@ fun FileExplorerApp(
                 TextButton(onClick = {
                     val trimmed = renameText.trim()
                     if (trimmed.isNotEmpty() && trimmed != target.name) {
-                        val newFile = File(target.parentFile, trimmed)
-                        val renamed = target.renameTo(newFile)
-                        Toast.makeText(
-                            context,
-                            if (renamed) "Berhasil diubah" else "Gagal mengubah nama",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        val renamed = target.renameTo(File(target.parentFile, trimmed))
+                        Toast.makeText(context, if (renamed) "Berhasil diubah" else "Gagal mengubah nama", Toast.LENGTH_SHORT).show()
                         if (renamed) refreshTrigger++
                     }
                     fileToRename = null
-                }) {
-                    Text("Save")
-                }
+                }) { Text("Save") }
             },
             dismissButton = {
-                TextButton(onClick = { fileToRename = null }) {
-                    Text("Cancel")
-                }
+                TextButton(onClick = { fileToRename = null }) { Text("Cancel") }
             }
         )
     }
 }
 
 @Composable
+fun SidebarRow(
+    label: String,
+    icon: ImageVector,
+    iconTint: Color,
+    isSelected: Boolean,
+    showPin: Boolean,
+    selectedBg: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (isSelected) selectedBg else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(18.dp))
+        Spacer(modifier = Modifier.width(10.dp))
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (showPin) {
+            Icon(
+                Icons.Rounded.PushPin,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f),
+                modifier = Modifier.size(13.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun QuickAccessCard(
+    item: PinnedItem,
+    cardBg: Color,
+    borderColor: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = cardBg,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier
+            .height(90.dp)
+            .clickable(onClick = onClick)
+    ) {
+        Box(modifier = Modifier.fillMaxSize().padding(10.dp)) {
+            Icon(
+                Icons.Rounded.PushPin,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
+                modifier = Modifier.size(14.dp).align(Alignment.TopEnd)
+            )
+            Column(
+                modifier = Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(item.icon, contentDescription = null, tint = item.iconTint, modifier = Modifier.size(30.dp))
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(text = item.label, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+    }
+}
+
+@Composable
 fun FileItemRow(
     file: File,
+    cardBg: Color,
+    borderColor: Color,
     onClick: () -> Unit,
     onRename: () -> Unit,
     onCopy: () -> Unit,
@@ -574,65 +858,47 @@ fun FileItemRow(
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .clickable(onClick = onClick)
-            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
+    Surface(
+        color = cardBg,
+        shape = RoundedCornerShape(6.dp),
+        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
     ) {
-        Icon(
-            imageVector = if (file.isDirectory) Icons.Rounded.Folder else Icons.Rounded.InsertDriveFile,
-            contentDescription = null,
-            tint = if (file.isDirectory) Color(0xFFFFCA28) else MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(28.dp)
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = file.name,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = MaterialTheme.colorScheme.onSurface
+        Row(
+            modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = if (file.isDirectory) Icons.Rounded.Folder else Icons.Rounded.InsertDriveFile,
+                contentDescription = null,
+                tint = if (file.isDirectory) Color(0xFFFFCA28) else Color(0xFF0067C0),
+                modifier = Modifier.size(26.dp)
             )
-            Text(
-                text = if (file.isDirectory) "Folder" else formatSize(file.length()),
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
-            )
-        }
-        Box {
-            IconButton(onClick = { menuExpanded = true }) {
-                Icon(Icons.Rounded.MoreVert, contentDescription = "Options")
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = file.name,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (file.isDirectory) "Folder" else formatSize(file.length()),
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                )
             }
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false }
-            ) {
-                DropdownMenuItem(
-                    text = { Text("Rename") },
-                    leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
-                    onClick = { menuExpanded = false; onRename() }
-                )
-                DropdownMenuItem(
-                    text = { Text("Copy") },
-                    leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
-                    onClick = { menuExpanded = false; onCopy() }
-                )
-                DropdownMenuItem(
-                    text = { Text("Move") },
-                    leadingIcon = { Icon(Icons.Rounded.ContentCut, contentDescription = null) },
-                    onClick = { menuExpanded = false; onMove() }
-                )
-                DropdownMenuItem(
-                    text = { Text("Delete", color = Color(0xFFE53935)) },
-                    leadingIcon = { Icon(Icons.Rounded.Delete, contentDescription = null, tint = Color(0xFFE53935)) },
-                    onClick = { menuExpanded = false; onDelete() }
-                )
+            Box {
+                IconButton(onClick = { menuExpanded = true }) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = "Options")
+                }
+                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    DropdownMenuItem(text = { Text("Rename") }, onClick = { menuExpanded = false; onRename() })
+                    DropdownMenuItem(text = { Text("Copy") }, onClick = { menuExpanded = false; onCopy() })
+                    DropdownMenuItem(text = { Text("Move") }, onClick = { menuExpanded = false; onMove() })
+                    DropdownMenuItem(text = { Text("Delete", color = Color(0xFFE53935)) }, onClick = { menuExpanded = false; onDelete() })
+                }
             }
         }
     }
@@ -641,6 +907,8 @@ fun FileItemRow(
 @Composable
 fun FileItemGrid(
     file: File,
+    cardBg: Color,
+    borderColor: Color,
     onClick: () -> Unit,
     onRename: () -> Unit,
     onCopy: () -> Unit,
@@ -649,59 +917,38 @@ fun FileItemGrid(
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .clickable(onClick = onClick)
-            .padding(8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+    Surface(
+        color = cardBg,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier.clickable(onClick = onClick)
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Icon(
-                imageVector = if (file.isDirectory) Icons.Rounded.Folder else Icons.Rounded.InsertDriveFile,
-                contentDescription = null,
-                tint = if (file.isDirectory) Color(0xFFFFCA28) else MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(38.dp).align(Alignment.Center)
-            )
-            Box(modifier = Modifier.align(Alignment.TopEnd)) {
-                IconButton(
-                    onClick = { menuExpanded = true },
-                    modifier = Modifier.size(24.dp)
-                ) {
-                    Icon(Icons.Rounded.MoreVert, contentDescription = "Options", modifier = Modifier.size(16.dp))
-                }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false }
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Rename") },
-                        onClick = { menuExpanded = false; onRename() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Copy") },
-                        onClick = { menuExpanded = false; onCopy() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Move") },
-                        onClick = { menuExpanded = false; onMove() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Delete", color = Color(0xFFE53935)) },
-                        onClick = { menuExpanded = false; onDelete() }
-                    )
+        Column(
+            modifier = Modifier.padding(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Icon(
+                    imageVector = if (file.isDirectory) Icons.Rounded.Folder else Icons.Rounded.InsertDriveFile,
+                    contentDescription = null,
+                    tint = if (file.isDirectory) Color(0xFFFFCA28) else Color(0xFF0067C0),
+                    modifier = Modifier.size(38.dp).align(Alignment.Center)
+                )
+                Box(modifier = Modifier.align(Alignment.TopEnd)) {
+                    IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(22.dp)) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "Options", modifier = Modifier.size(16.dp))
+                    }
+                    DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                        DropdownMenuItem(text = { Text("Rename") }, onClick = { menuExpanded = false; onRename() })
+                        DropdownMenuItem(text = { Text("Copy") }, onClick = { menuExpanded = false; onCopy() })
+                        DropdownMenuItem(text = { Text("Move") }, onClick = { menuExpanded = false; onMove() })
+                        DropdownMenuItem(text = { Text("Delete", color = Color(0xFFE53935)) }, onClick = { menuExpanded = false; onDelete() })
+                    }
                 }
             }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(text = file.name, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = file.name,
-            fontSize = 12.sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            color = MaterialTheme.colorScheme.onSurface
-        )
     }
 }
 
@@ -732,11 +979,7 @@ fun formatSize(bytes: Long): String {
 
 fun openFile(context: Context, file: File) {
     try {
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.provider",
-            file
-        )
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
         val ext = file.extension.lowercase()
         val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
         val intent = Intent(Intent.ACTION_VIEW).apply {

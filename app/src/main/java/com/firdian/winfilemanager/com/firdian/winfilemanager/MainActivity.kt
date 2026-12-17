@@ -113,6 +113,12 @@ data class TrashEntry(
     val deletedAt: Long
 )
 
+data class ArchiveEntryItem(
+    val name: String,
+    val isDirectory: Boolean,
+    val size: Long
+)
+
 private const val PREFS_NAME = "win_file_manager_prefs"
 private const val KEY_CUSTOM_PINS = "custom_pinned_paths"
 private const val KEY_TRASH_ENTRIES = "recycle_bin_entries"
@@ -246,6 +252,22 @@ fun TabletFilesApp(
     // State Custom Pinned Folders & Recycle Bin
     var customPinnedPaths by remember { mutableStateOf(loadCustomPinnedPaths(context)) }
     var trashEntries by remember { mutableStateOf(loadTrashEntries(context)) }
+
+    // State Archive Viewer (bisa lihat isi dulu & ekstrak satu per satu)
+    var archiveToOpen by remember { mutableStateOf<File?>(null) }
+    var archiveEntries by remember { mutableStateOf<List<ArchiveEntryItem>>(emptyList()) }
+    var isLoadingArchive by remember { mutableStateOf(false) }
+
+    LaunchedEffect(archiveToOpen) {
+        val file = archiveToOpen
+        if (file != null) {
+            isLoadingArchive = true
+            archiveEntries = listArchiveEntries(file)
+            isLoadingArchive = false
+        } else {
+            archiveEntries = emptyList()
+        }
+    }
 
     // State Multi-Select & Kotak Blok (khusus Mouse)
     var selectedFiles by remember { mutableStateOf<Set<File>>(emptySet()) }
@@ -1204,15 +1226,25 @@ fun TabletFilesApp(
                                                         .adaptiveItemPointer { recentPointerType = it }
                                                         .combinedClickable(
                                                             onClick = {
-                                                                if (recentPointerType == PointerType.Mouse) selectedFiles = setOf(file)
-                                                                else openFile(context, file)
+                                                                if (recentPointerType == PointerType.Mouse) {
+                                                                    selectedFiles = setOf(file)
+                                                                } else {
+                                                                    if (isArchiveFile(file)) archiveToOpen = file else openFile(context, file)
+                                                                }
                                                             },
-                                                            onDoubleClick = { openFile(context, file) }
+                                                            onDoubleClick = {
+                                                                if (isArchiveFile(file)) archiveToOpen = file else openFile(context, file)
+                                                            }
                                                         )
                                                         .padding(horizontal = 8.dp, vertical = 8.dp),
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
-                                                    Icon(Icons.Rounded.InsertDriveFile, contentDescription = null, tint = accentBlue, modifier = Modifier.size(18.dp))
+                                                    Icon(
+                                                        imageVector = if (isArchiveFile(file)) Icons.Rounded.FolderZip else Icons.Rounded.InsertDriveFile,
+                                                        contentDescription = null,
+                                                        tint = if (isArchiveFile(file)) Color(0xFF7B1FA2) else accentBlue,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
                                                     Spacer(modifier = Modifier.width(10.dp))
                                                     Text(text = file.name, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                                     Spacer(modifier = Modifier.width(8.dp))
@@ -1279,8 +1311,11 @@ fun TabletFilesApp(
                                                     onBoundsChanged = { rect -> itemBounds[file] = rect },
                                                     onSelect = { selectedFiles = setOf(file) },
                                                     onOpen = {
-                                                        if (file.isDirectory) updateActiveTab(false, file, false)
-                                                        else openFile(context, file)
+                                                        when {
+                                                            file.isDirectory -> updateActiveTab(false, file, false)
+                                                            isArchiveFile(file) -> archiveToOpen = file
+                                                            else -> openFile(context, file)
+                                                        }
                                                     },
                                                     onContextTrigger = { if (file !in selectedFiles) selectedFiles = setOf(file) },
                                                     onTogglePin = { togglePinFolder(file) },
@@ -1335,8 +1370,11 @@ fun TabletFilesApp(
                                                     onBoundsChanged = { rect -> itemBounds[file] = rect },
                                                     onSelect = { selectedFiles = setOf(file) },
                                                     onOpen = {
-                                                        if (file.isDirectory) updateActiveTab(false, file, false)
-                                                        else openFile(context, file)
+                                                        when {
+                                                            file.isDirectory -> updateActiveTab(false, file, false)
+                                                            isArchiveFile(file) -> archiveToOpen = file
+                                                            else -> openFile(context, file)
+                                                        }
                                                     },
                                                     onContextTrigger = { if (file !in selectedFiles) selectedFiles = setOf(file) },
                                                     onTogglePin = { togglePinFolder(file) },
@@ -1504,6 +1542,118 @@ fun TabletFilesApp(
         } else {
             MainScaffoldBody()
         }
+    }
+
+    // Dialog Archive Viewer (Lihat isi & ekstrak satu per satu)
+    archiveToOpen?.let { archive ->
+        AlertDialog(
+            onDismissRequest = { archiveToOpen = null },
+            title = {
+                Column {
+                    Text(archive.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = if (isLoadingArchive) "Membaca isi arsip..." else "${archiveEntries.size} item ditemukan",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                    )
+                }
+            },
+            text = {
+                if (isLoadingArchive) {
+                    Box(modifier = Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                } else if (archiveEntries.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxWidth().height(100.dp), contentAlignment = Alignment.Center) {
+                        Text("Arsip kosong atau terkunci password / format RAR5.", fontSize = 12.sp)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(archiveEntries) { entry ->
+                            val shortName = entry.name.trimEnd('/').substringAfterLast('/')
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = if (entry.isDirectory) Icons.Rounded.Folder else Icons.Rounded.InsertDriveFile,
+                                        contentDescription = null,
+                                        tint = if (entry.isDirectory) Color(0xFFFFCA28) else Color(0xFF0067C0),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(shortName, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            text = if (entry.isDirectory) "Folder" else formatSize(entry.size),
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                                        )
+                                    }
+                                    if (!entry.isDirectory) {
+                                        TextButton(
+                                            onClick = {
+                                                scope.launch {
+                                                    Toast.makeText(context, "Mengekstrak $shortName...", Toast.LENGTH_SHORT).show()
+                                                    val destDir = archive.parentFile ?: activeTab.dir
+                                                    val ok = extractSingleEntry(archive, entry.name, destDir)
+                                                    Toast.makeText(
+                                                        context,
+                                                        if (ok) "Berhasil: $shortName diekstrak ke ${destDir.name}" else "Gagal mengekstrak $shortName",
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                    if (ok) refreshTrigger++
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text("Ekstrak", fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (archiveEntries.isNotEmpty()) {
+                    TextButton(onClick = {
+                        val targetArchive = archive
+                        archiveToOpen = null
+                        scope.launch {
+                            Toast.makeText(context, "Mengekstrak semua isi...", Toast.LENGTH_SHORT).show()
+                            val destDir = File(targetArchive.parentFile ?: activeTab.dir, targetArchive.nameWithoutExtension)
+                            val ok = extractArchive(targetArchive, destDir)
+                            Toast.makeText(
+                                context,
+                                if (ok) "Berhasil diekstrak ke ${destDir.name}" else "Gagal mengekstrak",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            if (ok) refreshTrigger++
+                        }
+                    }) { Text("Ekstrak Semua") }
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        val f = archive
+                        archiveToOpen = null
+                        openFile(context, f)
+                    }) { Text("Open with...") }
+                    TextButton(onClick = { archiveToOpen = null }) { Text("Tutup") }
+                }
+            }
+        )
     }
 
     // Dialog Konfirmasi Keluar
@@ -2096,6 +2246,171 @@ fun isArchiveFile(file: File): Boolean {
     if (!file.isFile) return false
     val ext = file.extension.lowercase()
     return ext in setOf("zip", "rar", "7z", "tar", "gz", "tgz")
+}
+
+suspend fun listArchiveEntries(archiveFile: File): List<ArchiveEntryItem> = withContext(Dispatchers.IO) {
+    val result = mutableListOf<ArchiveEntryItem>()
+    val ext = archiveFile.extension.lowercase()
+    val nameLower = archiveFile.name.lowercase()
+    try {
+        when {
+            ext == "zip" -> {
+                ZipInputStream(BufferedInputStream(FileInputStream(archiveFile))).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        result.add(ArchiveEntryItem(entry.name, entry.isDirectory, entry.size.coerceAtLeast(0L)))
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                }
+            }
+            ext == "7z" -> {
+                SevenZFile.builder().setFile(archiveFile).get().use { sevenZ ->
+                    var entry = sevenZ.nextEntry
+                    while (entry != null) {
+                        result.add(ArchiveEntryItem(entry.name, entry.isDirectory, entry.size.coerceAtLeast(0L)))
+                        entry = sevenZ.nextEntry
+                    }
+                }
+            }
+            ext == "rar" -> {
+                Archive(archiveFile).use { archive ->
+                    var header = archive.nextFileHeader()
+                    while (header != null) {
+                        val cleanName = header.fileName.replace("\\", "/")
+                        result.add(ArchiveEntryItem(cleanName, header.isDirectory, header.fullUnpackSize.coerceAtLeast(0L)))
+                        header = archive.nextFileHeader()
+                    }
+                }
+            }
+            nameLower.endsWith(".tar.gz") || ext == "tgz" -> {
+                GzipCompressorInputStream(BufferedInputStream(FileInputStream(archiveFile))).use { gzis ->
+                    TarArchiveInputStream(gzis).use { tais ->
+                        var entry = tais.nextEntry
+                        while (entry != null) {
+                            result.add(ArchiveEntryItem(entry.name, entry.isDirectory, entry.size.coerceAtLeast(0L)))
+                            entry = tais.nextEntry
+                        }
+                    }
+                }
+            }
+            ext == "tar" -> {
+                TarArchiveInputStream(BufferedInputStream(FileInputStream(archiveFile))).use { tais ->
+                    var entry = tais.nextEntry
+                    while (entry != null) {
+                        result.add(ArchiveEntryItem(entry.name, entry.isDirectory, entry.size.coerceAtLeast(0L)))
+                        entry = tais.nextEntry
+                    }
+                }
+            }
+            ext == "gz" -> {
+                val outName = archiveFile.nameWithoutExtension.ifEmpty { "extracted" }
+                result.add(ArchiveEntryItem(outName, false, archiveFile.length()))
+            }
+        }
+    } catch (e: Exception) {
+        return@withContext emptyList()
+    }
+    result.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
+}
+
+suspend fun extractSingleEntry(
+    archiveFile: File,
+    targetEntryName: String,
+    destDir: File
+): Boolean = withContext(Dispatchers.IO) {
+    try {
+        if (!destDir.exists()) destDir.mkdirs()
+        val ext = archiveFile.extension.lowercase()
+        val nameLower = archiveFile.name.lowercase()
+        val fileNameOnly = File(targetEntryName.trimEnd('/')).name
+        val outFile = File(destDir, fileNameOnly)
+
+        when {
+            ext == "zip" -> {
+                ZipInputStream(BufferedInputStream(FileInputStream(archiveFile))).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        if (entry.name == targetEntryName && !entry.isDirectory) {
+                            FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
+                            return@withContext true
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                }
+                false
+            }
+            ext == "7z" -> {
+                SevenZFile.builder().setFile(archiveFile).get().use { sevenZ ->
+                    var entry = sevenZ.nextEntry
+                    val buffer = ByteArray(8192)
+                    while (entry != null) {
+                        if (entry.name == targetEntryName && !entry.isDirectory) {
+                            FileOutputStream(outFile).use { fos ->
+                                var read: Int
+                                while (sevenZ.read(buffer).also { read = it } != -1) fos.write(buffer, 0, read)
+                            }
+                            return@withContext true
+                        }
+                        entry = sevenZ.nextEntry
+                    }
+                }
+                false
+            }
+            ext == "rar" -> {
+                Archive(archiveFile).use { archive ->
+                    var header = archive.nextFileHeader()
+                    while (header != null) {
+                        val cleanName = header.fileName.replace("\\", "/")
+                        if (cleanName == targetEntryName && !header.isDirectory) {
+                            FileOutputStream(outFile).use { fos -> archive.extractFile(header, fos) }
+                            return@withContext true
+                        }
+                        header = archive.nextFileHeader()
+                    }
+                }
+                false
+            }
+            nameLower.endsWith(".tar.gz") || ext == "tgz" -> {
+                GzipCompressorInputStream(BufferedInputStream(FileInputStream(archiveFile))).use { gzis ->
+                    TarArchiveInputStream(gzis).use { tais ->
+                        var entry = tais.nextEntry
+                        while (entry != null) {
+                            if (entry.name == targetEntryName && !entry.isDirectory) {
+                                FileOutputStream(outFile).use { fos -> tais.copyTo(fos) }
+                                return@withContext true
+                            }
+                            entry = tais.nextEntry
+                        }
+                    }
+                }
+                false
+            }
+            ext == "tar" -> {
+                TarArchiveInputStream(BufferedInputStream(FileInputStream(archiveFile))).use { tais ->
+                    var entry = tais.nextEntry
+                    while (entry != null) {
+                        if (entry.name == targetEntryName && !entry.isDirectory) {
+                            FileOutputStream(outFile).use { fos -> tais.copyTo(fos) }
+                            return@withContext true
+                        }
+                        entry = tais.nextEntry
+                    }
+                }
+                false
+            }
+            ext == "gz" -> {
+                GzipCompressorInputStream(BufferedInputStream(FileInputStream(archiveFile))).use { gzis ->
+                    FileOutputStream(outFile).use { fos -> gzis.copyTo(fos) }
+                }
+                true
+            }
+            else -> false
+        }
+    } catch (e: Exception) {
+        false
+    }
 }
 
 suspend fun extractArchive(archiveFile: File, destDir: File): Boolean = withContext(Dispatchers.IO) {

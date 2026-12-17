@@ -61,7 +61,7 @@ object FinRarEngine {
                                 isDir = entry.isDirectory,
                                 size = entry.size,
                                 packedSize = entry.size,
-                                lastModifiedMs = if (entry.hasLastModifiedDate()) entry.lastModifiedDate.time else archiveFile.lastModified()
+                                lastModifiedMs = if (entry.hasLastModifiedDate) entry.lastModifiedDate.time else archiveFile.lastModified()
                             )
                             entry = sevenZ.nextEntry
                         }
@@ -69,24 +69,25 @@ object FinRarEngine {
                 }
                 else -> {
                     openArchiveStream(archiveFile, format)?.use { ais ->
-                        var entry: ArchiveEntry? = ais.nextEntry
-                        while (entry != null) {
-                            if (ais.canReadEntryData(entry)) {
+                        var currentEntry: ArchiveEntry? = ais.nextEntry
+                        while (currentEntry != null) {
+                            val activeEntry = currentEntry
+                            if (ais.canReadEntryData(activeEntry)) {
                                 val lastMod = try {
-                                    entry.lastModifiedDate.time
+                                    activeEntry.lastModifiedDate.time
                                 } catch (_: Exception) {
                                     archiveFile.lastModified()
                                 }
                                 addNormalizedEntry(
                                     target = rawEntries,
-                                    rawName = entry.name,
-                                    isDir = entry.isDirectory,
-                                    size = entry.size.coerceAtLeast(0L),
-                                    packedSize = entry.size.coerceAtLeast(0L),
+                                    rawName = activeEntry.name,
+                                    isDir = activeEntry.isDirectory,
+                                    size = activeEntry.size.coerceAtLeast(0L),
+                                    packedSize = activeEntry.size.coerceAtLeast(0L),
                                     lastModifiedMs = lastMod
                                 )
                             }
-                            entry = ais.nextEntry
+                            currentEntry = ais.nextEntry
                         }
                     }
                 }
@@ -174,12 +175,13 @@ object FinRarEngine {
                 }
                 else -> {
                     openArchiveStream(archiveFile, format)?.use { ais ->
-                        var entry: ArchiveEntry? = ais.nextEntry
-                        while (entry != null) {
-                            val norm = entry.name.replace('\\', '/').trim('/')
-                            if (norm.isNotEmpty() && shouldExtract(norm) && ais.canReadEntryData(entry)) {
+                        var currentEntry: ArchiveEntry? = ais.nextEntry
+                        while (currentEntry != null) {
+                            val activeEntry = currentEntry
+                            val norm = activeEntry.name.replace('\\', '/').trim('/')
+                            if (norm.isNotEmpty() && shouldExtract(norm) && ais.canReadEntryData(activeEntry)) {
                                 val outFile = safeResolve(destinationDir, norm)
-                                if (entry.isDirectory) {
+                                if (activeEntry.isDirectory) {
                                     outFile.mkdirs()
                                 } else {
                                     outFile.parentFile?.mkdirs()
@@ -189,7 +191,7 @@ object FinRarEngine {
                                     }
                                 }
                             }
-                            entry = ais.nextEntry
+                            currentEntry = ais.nextEntry
                         }
                     } ?: error("Format arsip tidak didukung: ${archiveFile.name}")
                 }

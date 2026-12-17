@@ -51,6 +51,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import com.firdian.winfilemanager.finrar.FinRarScreen
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -562,6 +563,7 @@ fun TabletFilesApp(
     var isScanningDuplicates by remember { mutableStateOf(false) }
 
     var archiveToOpen by remember { mutableStateOf<File?>(null) }
+    var finRarTarget by remember { mutableStateOf<File?>(null) }
     var archivePassword by remember { mutableStateOf("") }
     var showPasswordDialog by remember { mutableStateOf(false) }
     var archiveEntries by remember { mutableStateOf<List<ArchiveEntryItem>>(emptyList()) }
@@ -1166,7 +1168,7 @@ fun TabletFilesApp(
         focusManager.clearFocus()
         when {
             file.isDirectory -> navigateTo(false, file, false)
-            isArchiveFile(file) -> { archivePassword = ""; archiveToOpen = file }
+            isArchiveFile(file) -> { finRarTarget = file }
             isImageFile(file) -> openImageViewer(file, listContext)
             isAudioFile(file) -> audioPlayerTarget = file
             isVideoFile(file) -> videoPlayerTarget = file
@@ -2348,6 +2350,15 @@ fun TabletFilesApp(
             },
             confirmButton = { if (archiveEntries.isNotEmpty()) TextButton(onClick = { val ta = archive; val pwd = archivePassword.ifBlank { null }; archiveToOpen = null; activeJob = scope.launch { busyMessage = "Mengekstrak ${ta.name}..."; busyProgress = null; val dest = File(ta.parentFile ?: activeTab.dir, ta.nameWithoutExtension); val ok = extractArchive(ta, dest, pwd); busyMessage = null; activeJob = null; Toast.makeText(context, if (ok) "Berhasil diekstrak ke ${dest.name}" else "Gagal mengekstrak", Toast.LENGTH_SHORT).show(); if (ok) refreshTrigger++ } }) { Text("Ekstrak Semua") } },
             dismissButton = { Row { TextButton(onClick = { val f = archive; archiveToOpen = null; openFile(context, f) }) { Text("Open with...") }; TextButton(onClick = { archiveToOpen = null; archivePassword = "" }) { Text("Tutup") } } }
+        )
+    }
+
+
+    finRarTarget?.let { targetArchive ->
+        FinRarScreen(
+            archiveFile = targetArchive,
+            onDismiss = { finRarTarget = null },
+            onExtracted = { refreshTrigger++ }
         )
     }
 

@@ -118,7 +118,11 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 enum class ClipboardAction { COPY, MOVE }
-enum class ViewMode { LIST, GRID, DETAILS }
+enum class ViewMode(val label: String) {
+    LIST("List"),
+    DETAILS("Details"),
+    GRID("Large icons")
+}
 enum class ConflictChoice { REPLACE, SKIP, KEEP_BOTH }
 enum class SortOption(val label: String) {
     NAME_ASC("Name (A–Z)"),
@@ -1077,6 +1081,20 @@ fun TabletFilesApp(
         }
     }
 
+    fun shareFile(file: File) {
+        try {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Share ${file.name}"))
+        } catch (_: Exception) {
+            Toast.makeText(context, "Tidak dapat membagikan item ini", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     @Composable
     fun SidebarContent(onItemSelected: () -> Unit = {}) {
         Column(modifier = Modifier.fillMaxSize().background(sidebarBg).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 12.dp)) {
@@ -1212,7 +1230,7 @@ fun TabletFilesApp(
                     IconButton(onClick = onToggleTheme, modifier = Modifier.size(32.dp)) { Icon(if (isDarkMode) Icons.Rounded.LightMode else Icons.Rounded.DarkMode, contentDescription = "Theme", modifier = Modifier.size(18.dp)) }
                 }
 
-                // 2. ADDRESS BAR & TOOLBAR
+                // 2. ADDRESS BAR & WINDOWS 11 COMMAND BAR
                 Surface(color = cardBg, border = BorderStroke(1.dp, borderColor), modifier = Modifier.fillMaxWidth()) {
                     Column {
                         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1243,9 +1261,7 @@ fun TabletFilesApp(
                                 }
                             }
                             Spacer(modifier = Modifier.width(4.dp))
-                            if (activeTab.isRecycleBin) {
-                                if (trashEntries.isNotEmpty()) TextButton(onClick = { showEmptyBinDialog = true }, contentPadding = PaddingValues(horizontal = 8.dp)) { Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = Color(0xFFE53935), modifier = Modifier.size(18.dp)); Spacer(modifier = Modifier.width(4.dp)); Text("Empty", fontSize = 12.sp, color = Color(0xFFE53935)) }
-                            } else if (!activeTab.isHome) {
+                            if (!activeTab.isHome && !activeTab.isRecycleBin) {
                                 if (!isCompact) {
                                     Surface(
                                         color = windowBg,
@@ -1270,10 +1286,11 @@ fun TabletFilesApp(
                                             ) {
                                                 if (searchQuery.isEmpty()) {
                                                     Text(
-                                                        if (deepSearchEnabled) "Deep search..." else "Search...",
+                                                        if (deepSearchEnabled) "Deep search..." else "Search ${activeTab.dir.name.ifEmpty { "Storage" }}",
                                                         fontSize = 12.sp,
                                                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
-                                                        maxLines = 1
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
                                                 BasicTextField(
@@ -1306,39 +1323,71 @@ fun TabletFilesApp(
                                             )
                                         }
                                     }
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                } else IconButton(onClick = { showSearchBarCompact = !showSearchBarCompact }, modifier = Modifier.size(32.dp)) { Icon(if (showSearchBarCompact) Icons.Rounded.SearchOff else Icons.Rounded.Search, contentDescription = "Search", modifier = Modifier.size(18.dp)) }
-
-                                IconButton(
-                                    onClick = {
-                                        focusManager.clearFocus()
-                                        if (selectedFiles.isEmpty() && displayedFiles.isNotEmpty()) {
-                                            selectedFiles = setOf(displayedFiles.first())
-                                        } else {
-                                            selectedFiles = emptySet()
-                                        }
-                                    },
-                                    modifier = Modifier.size(32.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.Checklist,
-                                        contentDescription = "Select Multiple",
-                                        tint = if (isSelectionMode) accentBlue else MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-
-                                if (undoStack.isNotEmpty()) IconButton(onClick = { performUndo() }, modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.Undo, contentDescription = "Undo", modifier = Modifier.size(18.dp)) }
-                                IconButton(onClick = { showNewFolderDialog = true }, modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New Folder", modifier = Modifier.size(18.dp)) }
-                                IconButton(onClick = { viewMode = when (viewMode) { ViewMode.LIST -> ViewMode.DETAILS; ViewMode.DETAILS -> ViewMode.GRID; ViewMode.GRID -> ViewMode.LIST } }, modifier = Modifier.size(32.dp)) {
-                                    Icon(when (viewMode) { ViewMode.LIST -> Icons.Rounded.TableRows; ViewMode.DETAILS -> Icons.Rounded.GridView; ViewMode.GRID -> Icons.Rounded.ViewList }, contentDescription = "Cycle View", modifier = Modifier.size(18.dp))
-                                }
-                                if (!isCompact) {
-                                    IconButton(onClick = { splitViewEnabled = !splitViewEnabled }, modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.Splitscreen, contentDescription = "Split View", tint = if (splitViewEnabled) accentBlue else MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp)) }
-                                    IconButton(onClick = { showPreviewPane = !showPreviewPane }, modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.VerticalSplit, contentDescription = "Preview Pane", tint = if (showPreviewPane) accentBlue else MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp)) }
+                                } else {
+                                    IconButton(onClick = { showSearchBarCompact = !showSearchBarCompact }, modifier = Modifier.size(32.dp)) {
+                                        Icon(if (showSearchBarCompact) Icons.Rounded.SearchOff else Icons.Rounded.Search, contentDescription = "Search", modifier = Modifier.size(18.dp))
+                                    }
                                 }
                             }
                         }
+
+                        // COMMAND BAR (Selalu tampil seperti contoh gambar Windows 11)
+                        HorizontalDivider(color = borderColor.copy(alpha = 0.6f))
+                        WindowsCommandBar(
+                            isHome = activeTab.isHome,
+                            isRecycleBin = activeTab.isRecycleBin,
+                            hasSelection = selectedFiles.isNotEmpty(),
+                            hasSingleSelection = selectedFiles.size == 1,
+                            hasClipboard = clipboard != null,
+                            hasTrashItems = trashEntries.isNotEmpty(),
+                            canUndo = undoStack.isNotEmpty(),
+                            showHiddenItems = showHiddenItems,
+                            showPreviewPane = showPreviewPane,
+                            sortOption = sortOption,
+                            viewMode = viewMode,
+                            onNewFolder = { showNewFolderDialog = true },
+                            onNewTextFile = { showNewTextFileDialog = true },
+                            onCut = {
+                                if (selectedFiles.isNotEmpty()) {
+                                    clipboard = FileClipboard(selectedFiles.toList(), ClipboardAction.MOVE)
+                                    Toast.makeText(context, "${selectedFiles.size} item dipotong", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            onCopy = {
+                                if (selectedFiles.isNotEmpty()) {
+                                    clipboard = FileClipboard(selectedFiles.toList(), ClipboardAction.COPY)
+                                    Toast.makeText(context, "${selectedFiles.size} item disalin", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            onPaste = { clipboard?.let { executePasteWithConflict(it) } },
+                            onRename = {
+                                val f = selectedFiles.singleOrNull()
+                                if (f != null) { fileToRename = f; renameText = f.name }
+                            },
+                            onShare = {
+                                val f = selectedFiles.firstOrNull()
+                                if (f != null) shareFile(f)
+                            },
+                            onDelete = {
+                                if (selectedFiles.isNotEmpty()) filesToDelete = selectedFiles.toList()
+                            },
+                            onSelectSort = { sortOption = it },
+                            onSelectView = { viewMode = it },
+                            onBatchRename = { batchRenamePrefix = "File"; showBatchRenameDialog = true },
+                            onCompressZip = {
+                                val t = selectedFiles.toList()
+                                if (t.isNotEmpty()) {
+                                    compressTargetFiles = t
+                                    compressZipName = if (t.size == 1) t.first().nameWithoutExtension else "archive"
+                                    showCompressDialog = true
+                                }
+                            },
+                            onToggleHidden = { showHiddenItems = !showHiddenItems },
+                            onUndo = { performUndo() },
+                            onEmptyRecycleBin = { showEmptyBinDialog = true },
+                            onToggleDetails = { showPreviewPane = !showPreviewPane }
+                        )
+
                         if (isCompact && !activeTab.isHome && !activeTab.isRecycleBin && showSearchBarCompact) {
                             OutlinedTextField(
                                 value = searchQuery, onValueChange = { searchQuery = it },
@@ -1466,45 +1515,16 @@ fun TabletFilesApp(
                                 }
                         ) {
                             Column(modifier = Modifier.fillMaxSize()) {
-                                clipboard?.let { clip ->
-                                    if (!activeTab.isRecycleBin) {
-                                        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clip(RoundedCornerShape(8.dp)).background(accentBlue.copy(alpha = 0.12f)).padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            val label = if (clip.files.size == 1) clip.files.first().name else "${clip.files.size} items"
-                                            Text("${if (clip.action == ClipboardAction.COPY) "Copy" else "Move"}: $label", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                            TextButton(onClick = { clipboard = null }) { Text("Cancel", fontSize = 12.sp) }
-                                            Button(enabled = !activeTab.isHome, onClick = { executePasteWithConflict(clip) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text("Paste", fontSize = 12.sp) }
-                                        }
-                                    }
-                                }
-
-                                if (!activeTab.isHome && !activeTab.isRecycleBin && selectedFiles.isNotEmpty()) {
-                                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(8.dp)).background(selectedBg).horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text("${selectedFiles.size} selected", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(end = 8.dp))
-                                        TextButton(onClick = { selectedFiles = displayedFiles.toSet() }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("Select All", fontSize = 12.sp) }
-                                        TextButton(onClick = { clipboard = FileClipboard(selectedFiles.toList(), ClipboardAction.COPY) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("Copy", fontSize = 12.sp) }
-                                        TextButton(onClick = { clipboard = FileClipboard(selectedFiles.toList(), ClipboardAction.MOVE) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("Move", fontSize = 12.sp) }
-                                        if (splitViewEnabled) {
-                                            TextButton(onClick = { executePasteWithConflict(FileClipboard(selectedFiles.toList(), ClipboardAction.COPY), secondaryDir, ConflictChoice.KEEP_BOTH) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("Copy → Pane 2", fontSize = 12.sp) }
-                                            TextButton(onClick = { executePasteWithConflict(FileClipboard(selectedFiles.toList(), ClipboardAction.MOVE), secondaryDir, ConflictChoice.KEEP_BOTH) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("Move → Pane 2", fontSize = 12.sp) }
-                                        }
-                                        if (selectedFiles.size > 1) TextButton(onClick = { batchRenamePrefix = "File"; showBatchRenameDialog = true }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("Batch Rename", fontSize = 12.sp) }
-                                        TextButton(onClick = { compressTargetFiles = selectedFiles.toList(); compressZipName = if (selectedFiles.size == 1) selectedFiles.first().nameWithoutExtension else "archive"; showCompressDialog = true }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("Zip", fontSize = 12.sp) }
-                                        if (selectedFiles.size == 1) {
-                                            val f = selectedFiles.first()
-                                            TextButton(onClick = { toggleFavorite(f) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                                                Text(if (isFavorite(f)) "Unfavorite" else "Favorite", fontSize = 12.sp)
-                                            }
-                                            if (isTextFile(f)) TextButton(onClick = { openTextEditor(f) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("Edit Text", fontSize = 12.sp) }
-                                            TextButton(onClick = { propertiesTarget = f; showPropertiesDialog = true }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("Info", fontSize = 12.sp) }
-                                        }
-                                        TextButton(onClick = { filesToDelete = selectedFiles.toList() }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("Delete", fontSize = 12.sp, color = Color(0xFFE53935)) }
-                                        IconButton(onClick = { selectedFiles = emptySet() }, modifier = Modifier.size(28.dp)) { Icon(Icons.Rounded.Close, contentDescription = "Clear", modifier = Modifier.size(16.dp)) }
+                                if (splitViewEnabled && selectedFiles.isNotEmpty() && !activeTab.isHome && !activeTab.isRecycleBin) {
+                                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(8.dp)).background(selectedBg).padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("${selectedFiles.size} selected", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                        TextButton(onClick = { executePasteWithConflict(FileClipboard(selectedFiles.toList(), ClipboardAction.COPY), secondaryDir, ConflictChoice.KEEP_BOTH) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("Copy → Pane 2", fontSize = 12.sp) }
+                                        TextButton(onClick = { executePasteWithConflict(FileClipboard(selectedFiles.toList(), ClipboardAction.MOVE), secondaryDir, ConflictChoice.KEEP_BOTH) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("Move → Pane 2", fontSize = 12.sp) }
                                     }
                                 }
 
                                 if (activeTab.isHome) {
                                     Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(if (isCompact) 14.dp else 20.dp)) {
-                                        // --- QUICK ACCESS (COLLAPSIBLE) ---
                                         CollapsibleSectionHeader(
                                             title = "Quick access",
                                             count = pinnedItems.size,
@@ -1527,7 +1547,6 @@ fun TabletFilesApp(
                                             }
                                         }
 
-                                        // --- FAVORITES (COLLAPSIBLE) ---
                                         Spacer(modifier = Modifier.height(18.dp))
                                         CollapsibleSectionHeader(
                                             title = "Favorites",
@@ -1586,7 +1605,6 @@ fun TabletFilesApp(
                                             }
                                         }
 
-                                        // --- RECENT (COLLAPSIBLE) ---
                                         Spacer(modifier = Modifier.height(18.dp))
                                         CollapsibleSectionHeader(
                                             title = "Recent",
@@ -1628,7 +1646,6 @@ fun TabletFilesApp(
                                             }
                                         }
 
-                                        // --- DRIVES ---
                                         Spacer(modifier = Modifier.height(20.dp))
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                             Text("Drives", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f))
@@ -1885,7 +1902,7 @@ fun TabletFilesApp(
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                         IconButton(onClick = { mediaPlayer?.let { if (it.isPlaying) { it.pause(); isPlaying = false } else { it.start(); isPlaying = true } } }) {
-                            Icon(if (isPlaying) Icons.Rounded.PauseCircle else Icons.Rounded.PlayCircle, contentDescription = "Play/Pause", modifier = Modifier.size(44.dp), tint = accentBlue)
+                            Icon(if (isPlaying) Icons.Rounded.PauseCircle else Icons.Rounded.PlayCircle, contentDescription = "Play/Pause", modifier = Modifier.size(44.dp), tint = Color(0xFF0067C0))
                         }
                     }
                 }
@@ -2160,7 +2177,7 @@ fun TabletFilesApp(
                         Text(when { activeTab.isHome -> "Location: Home"; activeTab.isRecycleBin -> "Location: Recycle Bin"; else -> "Folder: ${activeTab.dir.name}" }, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                         HorizontalDivider()
                         Text("Internal Storage", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                        LinearProgressIndicator(progress = { currentInfo.usedRatio }, color = accentBlue, trackColor = borderColor, modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)))
+                        LinearProgressIndicator(progress = { currentInfo.usedRatio }, color = Color(0xFF0067C0), trackColor = borderColor, modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)))
                         Text("Free space: ${currentInfo.freeText}", fontSize = 12.sp); Text("Total capacity: ${currentInfo.totalText}", fontSize = 12.sp)
                     }
                 }
@@ -2180,6 +2197,328 @@ fun TabletFilesApp(
             confirmButton = { TextButton(onClick = { val t = renameText.trim(); if (t.isNotEmpty() && t != target.name) { val nf = File(target.parentFile, t); if (target.renameTo(nf)) { undoStack = (undoStack + UndoAction.Rename(target, nf)).takeLast(15); selectedFiles = setOf(nf); refreshTrigger++ } }; fileToRename = null }) { Text("Save") } },
             dismissButton = { TextButton(onClick = { fileToRename = null }) { Text("Cancel") } }
         )
+    }
+}
+
+@Composable
+fun WindowsCommandBar(
+    isHome: Boolean,
+    isRecycleBin: Boolean,
+    hasSelection: Boolean,
+    hasSingleSelection: Boolean,
+    hasClipboard: Boolean,
+    hasTrashItems: Boolean,
+    canUndo: Boolean,
+    showHiddenItems: Boolean,
+    showPreviewPane: Boolean,
+    sortOption: SortOption,
+    viewMode: ViewMode,
+    onNewFolder: () -> Unit,
+    onNewTextFile: () -> Unit,
+    onCut: () -> Unit,
+    onCopy: () -> Unit,
+    onPaste: () -> Unit,
+    onRename: () -> Unit,
+    onShare: () -> Unit,
+    onDelete: () -> Unit,
+    onSelectSort: (SortOption) -> Unit,
+    onSelectView: (ViewMode) -> Unit,
+    onBatchRename: () -> Unit,
+    onCompressZip: () -> Unit,
+    onToggleHidden: () -> Unit,
+    onUndo: () -> Unit,
+    onEmptyRecycleBin: () -> Unit,
+    onToggleDetails: () -> Unit
+) {
+    var newMenuExpanded by remember { mutableStateOf(false) }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+    var viewMenuExpanded by remember { mutableStateOf(false) }
+    var moreMenuExpanded by remember { mutableStateOf(false) }
+
+    val activeColor = MaterialTheme.colorScheme.onSurface
+    val disabledColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
+    val dividerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+
+    @Composable
+    fun CmdIconButton(
+        icon: ImageVector,
+        contentDescription: String,
+        enabled: Boolean = true,
+        tint: Color? = null,
+        onClick: () -> Unit
+    ) {
+        IconButton(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = Modifier.size(34.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = tint ?: if (enabled) activeColor else disabledColor,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+
+    @Composable
+    fun CmdVerticalDivider() {
+        Box(
+            modifier = Modifier
+                .padding(horizontal = 6.dp)
+                .width(1.dp)
+                .height(18.dp)
+                .background(dividerColor)
+        )
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // + New ▾
+        Box {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(enabled = !isHome && !isRecycleBin) { newMenuExpanded = true }
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AddCircleOutline,
+                    contentDescription = "New",
+                    tint = if (!isHome && !isRecycleBin) Color(0xFF0067C0) else disabledColor,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "New",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (!isHome && !isRecycleBin) activeColor else disabledColor
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+                Icon(
+                    imageVector = Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = if (!isHome && !isRecycleBin) activeColor.copy(alpha = 0.7f) else disabledColor,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            DropdownMenu(expanded = newMenuExpanded, onDismissRequest = { newMenuExpanded = false }) {
+                DropdownMenuItem(
+                    text = { Text("Folder", fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, tint = Color(0xFFFFCA28)) },
+                    onClick = { newMenuExpanded = false; onNewFolder() }
+                )
+                DropdownMenuItem(
+                    text = { Text("Text Document (.txt)", fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Rounded.NoteAdd, contentDescription = null) },
+                    onClick = { newMenuExpanded = false; onNewTextFile() }
+                )
+            }
+        }
+
+        if (isRecycleBin) {
+            CmdVerticalDivider()
+            TextButton(onClick = onEmptyRecycleBin, enabled = hasTrashItems) {
+                Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = if (hasTrashItems) Color(0xFFE53935) else disabledColor, modifier = Modifier.size(17.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Empty Recycle Bin", fontSize = 12.sp, color = if (hasTrashItems) Color(0xFFE53935) else disabledColor)
+            }
+        } else {
+            CmdVerticalDivider()
+
+            // Cut, Copy, Paste
+            CmdIconButton(
+                icon = Icons.Rounded.ContentCut,
+                contentDescription = "Cut",
+                enabled = !isHome && hasSelection,
+                onClick = onCut
+            )
+            CmdIconButton(
+                icon = Icons.Rounded.ContentCopy,
+                contentDescription = "Copy",
+                enabled = !isHome && hasSelection,
+                onClick = onCopy
+            )
+            CmdIconButton(
+                icon = Icons.Rounded.ContentPaste,
+                contentDescription = "Paste",
+                enabled = !isHome && hasClipboard,
+                onClick = onPaste
+            )
+
+            // Rename, Share, Delete
+            CmdIconButton(
+                icon = Icons.Rounded.DriveFileRenameOutline,
+                contentDescription = "Rename",
+                enabled = !isHome && hasSingleSelection,
+                onClick = onRename
+            )
+            CmdIconButton(
+                icon = Icons.Rounded.Share,
+                contentDescription = "Share",
+                enabled = !isHome && hasSelection,
+                onClick = onShare
+            )
+            CmdIconButton(
+                icon = Icons.Rounded.DeleteOutline,
+                contentDescription = "Delete",
+                enabled = !isHome && hasSelection,
+                tint = if (!isHome && hasSelection) Color(0xFFE53935) else disabledColor,
+                onClick = onDelete
+            )
+
+            CmdVerticalDivider()
+
+            // Sort ▾
+            Box {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = !isHome) { sortMenuExpanded = true }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SwapVert,
+                        contentDescription = "Sort",
+                        tint = if (!isHome) activeColor else disabledColor,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Sort", fontSize = 12.sp, color = if (!isHome) activeColor else disabledColor)
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = if (!isHome) activeColor.copy(alpha = 0.7f) else disabledColor,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+                DropdownMenu(expanded = sortMenuExpanded, onDismissRequest = { sortMenuExpanded = false }) {
+                    SortOption.values().forEach { opt ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (sortOption == opt) "✓ ${opt.label}" else opt.label,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (sortOption == opt) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                            },
+                            onClick = { onSelectSort(opt); sortMenuExpanded = false }
+                        )
+                    }
+                }
+            }
+
+            // View ▾
+            Box {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = !isHome) { viewMenuExpanded = true }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FormatListBulleted,
+                        contentDescription = "View",
+                        tint = if (!isHome) activeColor else disabledColor,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("View", fontSize = 12.sp, color = if (!isHome) activeColor else disabledColor)
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = if (!isHome) activeColor.copy(alpha = 0.7f) else disabledColor,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+                DropdownMenu(expanded = viewMenuExpanded, onDismissRequest = { viewMenuExpanded = false }) {
+                    ViewMode.values().forEach { mode ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (viewMode == mode) "✓ ${mode.label}" else mode.label,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (viewMode == mode) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                            },
+                            onClick = { onSelectView(mode); viewMenuExpanded = false }
+                        )
+                    }
+                }
+            }
+
+            // ••• More
+            Box {
+                IconButton(onClick = { moreMenuExpanded = true }, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.MoreHoriz, contentDescription = "More options", tint = activeColor, modifier = Modifier.size(18.dp))
+                }
+                DropdownMenu(expanded = moreMenuExpanded, onDismissRequest = { moreMenuExpanded = false }) {
+                    if (!isHome && hasSelection) {
+                        DropdownMenuItem(
+                            text = { Text("Batch Rename", fontSize = 13.sp) },
+                            leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, contentDescription = null) },
+                            onClick = { moreMenuExpanded = false; onBatchRename() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Compress to ZIP", fontSize = 13.sp) },
+                            leadingIcon = { Icon(Icons.Rounded.FolderZip, contentDescription = null) },
+                            onClick = { moreMenuExpanded = false; onCompressZip() }
+                        )
+                        HorizontalDivider()
+                    }
+                    if (!isHome) {
+                        DropdownMenuItem(
+                            text = { Text(if (showHiddenItems) "✓ Show hidden items" else "Show hidden items", fontSize = 13.sp) },
+                            leadingIcon = { Icon(Icons.Rounded.Visibility, contentDescription = null) },
+                            onClick = { moreMenuExpanded = false; onToggleHidden() }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Undo", fontSize = 13.sp) },
+                        enabled = canUndo,
+                        leadingIcon = { Icon(Icons.Rounded.Undo, contentDescription = null) },
+                        onClick = { moreMenuExpanded = false; onUndo() }
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        // Details toggle di sisi kanan
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(enabled = !isHome && !isRecycleBin) { onToggleDetails() }
+                .background(if (showPreviewPane && !isHome && !isRecycleBin) Color(0xFF0067C0).copy(alpha = 0.14f) else Color.Transparent)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.VerticalSplit,
+                contentDescription = "Details",
+                tint = if (showPreviewPane && !isHome && !isRecycleBin) Color(0xFF0067C0) else if (!isHome && !isRecycleBin) activeColor else disabledColor,
+                modifier = Modifier.size(17.dp)
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = "Details",
+                fontSize = 12.sp,
+                fontWeight = if (showPreviewPane && !isHome && !isRecycleBin) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (showPreviewPane && !isHome && !isRecycleBin) Color(0xFF0067C0) else if (!isHome && !isRecycleBin) activeColor else disabledColor
+            )
+        }
     }
 }
 

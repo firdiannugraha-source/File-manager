@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
@@ -531,6 +532,7 @@ fun TabletFilesApp(
     var hoveredDropFolder by remember { mutableStateOf<File?>(null) }
 
     var showBgMenu by remember { mutableStateOf(false) }
+    var bgMenuOffset by remember { mutableStateOf(IntOffset.Zero) }
     var showSortSubmenu by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
     var showEmptyBinDialog by remember { mutableStateOf(false) }
@@ -1005,6 +1007,9 @@ fun TabletFilesApp(
         }
     }
 
+    val currentDisplayedFiles by rememberUpdatedState(displayedFiles)
+    val currentSelectedFiles by rememberUpdatedState(selectedFiles)
+
     val displayedTrash = remember(trashEntries, searchQuery) {
         val sorted = trashEntries.sortedByDescending { it.deletedAt }
         if (searchQuery.isBlank()) sorted else sorted.filter { it.originalName.contains(searchQuery, ignoreCase = true) }
@@ -1251,12 +1256,14 @@ fun TabletFilesApp(
                     Box(
                         modifier = Modifier.weight(1f).fillMaxHeight()
                             .onGloballyPositioned { coords -> containerOffsetInRoot = coords.boundsInRoot().topLeft }
-                            .pointerInput(activeTab.isHome, activeTab.isRecycleBin, displayedFiles, selectedFiles) {
+                            .pointerInput(activeTab.isHome, activeTab.isRecycleBin) {
                                 if (!activeTab.isHome && !activeTab.isRecycleBin) {
                                     awaitEachGesture {
                                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                                         val startRoot = down.position + containerOffsetInRoot
-                                        val hitItem = displayedFiles.firstOrNull { f -> itemBounds[f]?.contains(startRoot) == true }
+                                        val filesNow = currentDisplayedFiles
+                                        val selectedNow = currentSelectedFiles
+                                        val hitItem = filesNow.firstOrNull { f -> itemBounds[f]?.contains(startRoot) == true }
                                         if (hitItem != null && (down.type != PointerType.Mouse || currentEvent.buttons.isPrimaryPressed)) {
                                             val isTouch = down.type != PointerType.Mouse
                                             val downTime = System.currentTimeMillis()
@@ -1280,12 +1287,12 @@ fun TabletFilesApp(
                                                 val heldLongEnough = !isTouch || (System.currentTimeMillis() - downTime) >= 350L
                                                 if (!isDraggingFile && dist > 24f && heldLongEnough) {
                                                     isDraggingFile = true
-                                                    draggingFiles = if (hitItem in selectedFiles) selectedFiles.toList() else listOf(hitItem)
+                                                    draggingFiles = if (hitItem in selectedNow) selectedNow.toList() else listOf(hitItem)
                                                 }
                                                 if (isDraggingFile) {
                                                     dragPointerInRoot = currentRoot
                                                     val sidebarHit = dropTargetBounds.entries.firstOrNull { it.value.contains(currentRoot) }?.key
-                                                    val folderHit = displayedFiles.firstOrNull { f -> f.isDirectory && f !in draggingFiles && itemBounds[f]?.contains(currentRoot) == true }
+                                                    val folderHit = currentDisplayedFiles.firstOrNull { f -> f.isDirectory && f !in draggingFiles && itemBounds[f]?.contains(currentRoot) == true }
                                                     hoveredDropFolder = sidebarHit ?: folderHit
                                                     change.consume()
                                                 }
@@ -1295,15 +1302,29 @@ fun TabletFilesApp(
                                             while (true) {
                                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                                if (!change.pressed) { if (startedDragging) change.consume(); isDraggingBox = false; break }
+                                                if (!change.pressed) {
+                                                    if (startedDragging) change.consume()
+                                                    isDraggingBox = false
+                                                    break
+                                                }
                                                 val currentRoot = change.position + containerOffsetInRoot
                                                 if (!startedDragging && (currentRoot - startRoot).getDistance() > 10f) {
-                                                    startedDragging = true; isDraggingBox = true; dragStartInRoot = startRoot; dragCurrentInRoot = currentRoot; selectedFiles = emptySet()
+                                                    startedDragging = true
+                                                    isDraggingBox = true
+                                                    dragStartInRoot = startRoot
+                                                    dragCurrentInRoot = currentRoot
+                                                    selectedFiles = emptySet()
                                                 }
                                                 if (startedDragging) {
-                                                    change.consume(); dragCurrentInRoot = currentRoot
-                                                    val rect = Rect(min(dragStartInRoot.x, dragCurrentInRoot.x), min(dragStartInRoot.y, dragCurrentInRoot.y), maxOf(dragStartInRoot.x, dragCurrentInRoot.x), maxOf(dragStartInRoot.y, dragCurrentInRoot.y))
-                                                    selectedFiles = displayedFiles.filter { f -> itemBounds[f]?.overlaps(rect) == true }.toSet()
+                                                    change.consume()
+                                                    dragCurrentInRoot = currentRoot
+                                                    val rect = Rect(
+                                                        min(dragStartInRoot.x, dragCurrentInRoot.x),
+                                                        min(dragStartInRoot.y, dragCurrentInRoot.y),
+                                                        maxOf(dragStartInRoot.x, dragCurrentInRoot.x),
+                                                        maxOf(dragStartInRoot.y, dragCurrentInRoot.y)
+                                                    )
+                                                    selectedFiles = currentDisplayedFiles.filter { f -> itemBounds[f]?.overlaps(rect) == true }.toSet()
                                                 }
                                             }
                                         }
@@ -1318,11 +1339,18 @@ fun TabletFilesApp(
                                 .pointerInput(activeTab.isHome, activeTab.isRecycleBin) {
                                     awaitPointerEventScope {
                                         while (true) {
-                                            val event = awaitPointerEvent()
-                                            val unconsumed = event.changes.any { !it.isConsumed }
-                                            if (unconsumed && event.buttons.isSecondaryPressed) {
-                                                showSortSubmenu = false
-                                                showBgMenu = true
+                                            val event = awaitPointerEvent(PointerEventPass.Main)
+                                            if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                                                val unconsumed = event.changes.firstOrNull { !it.isConsumed }
+                                                if (unconsumed != null) {
+                                                    bgMenuOffset = IntOffset(
+                                                        unconsumed.position.x.roundToInt(),
+                                                        unconsumed.position.y.roundToInt()
+                                                    )
+                                                    event.changes.forEach { it.consume() }
+                                                    showSortSubmenu = false
+                                                    showBgMenu = true
+                                                }
                                             }
                                         }
                                     }
@@ -1515,7 +1543,8 @@ fun TabletFilesApp(
                             }
                         }
 
-                        Box(modifier = Modifier.align(Alignment.Center)) {
+                        // Popup menu klik kanan di-anchor tepat pada posisi pointer (bgMenuOffset)
+                        Box(modifier = Modifier.offset { bgMenuOffset }) {
                             DropdownMenu(expanded = showBgMenu, onDismissRequest = { showBgMenu = false; showSortSubmenu = false }) {
                                 if (activeTab.isRecycleBin) {
                                     DropdownMenuItem(text = { Text("Empty Recycle Bin", color = Color(0xFFE53935)) }, leadingIcon = { Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = Color(0xFFE53935)) }, enabled = trashEntries.isNotEmpty(), onClick = { showBgMenu = false; showEmptyBinDialog = true })
@@ -1996,12 +2025,62 @@ fun PreviewPane(file: File?, cardBg: Color, borderColor: Color, onEditText: (Fil
     }
 }
 
+fun getFileIconAndTint(file: File): Pair<ImageVector, Color> {
+    if (file.isDirectory) return Icons.Rounded.Folder to Color(0xFFFFCA28)
+    return when (file.extension.lowercase()) {
+        // Arsip
+        "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz" -> Icons.Rounded.FolderZip to Color(0xFF7B1FA2)
+        // PDF
+        "pdf" -> Icons.Rounded.PictureAsPdf to Color(0xFFD32F2F)
+        // Word / Dokumen
+        "doc", "docx", "rtf", "odt" -> Icons.Rounded.Article to Color(0xFF1976D2)
+        // Excel / Spreadsheet
+        "xls", "xlsx", "csv", "ods" -> Icons.Rounded.TableChart to Color(0xFF2E7D32)
+        // PowerPoint / Presentasi
+        "ppt", "pptx", "odp" -> Icons.Rounded.Slideshow to Color(0xFFE65100)
+        // Teks / Catatan
+        "txt", "md", "log", "ini", "cfg", "conf" -> Icons.Rounded.TextSnippet to Color(0xFF546E7A)
+        // Kode / Web
+        "html", "htm", "css", "js", "ts", "jsx", "tsx", "kt", "java", "json", "xml", "gradle", "py", "php", "c", "cpp", "h", "sh", "yaml", "yml" -> Icons.Rounded.Code to Color(0xFF00897B)
+        // Android APK
+        "apk", "xapk", "apks" -> Icons.Rounded.Android to Color(0xFF3DDC84)
+        // Font
+        "ttf", "otf", "woff", "woff2" -> Icons.Rounded.FontDownload to Color(0xFF3949AB)
+        // Database
+        "db", "sql", "sqlite", "sqlite3" -> Icons.Rounded.Storage to Color(0xFF6D4C41)
+        // E-book
+        "epub", "mobi", "azw3" -> Icons.Rounded.MenuBook to Color(0xFF5E35B1)
+        // Gambar
+        "jpg", "jpeg", "png", "webp", "gif", "bmp", "svg", "heic" -> Icons.Rounded.Image to Color(0xFF0288D1)
+        // Video
+        "mp4", "mkv", "avi", "mov", "webm", "flv", "wmv", "3gp" -> Icons.Rounded.VideoFile to Color(0xFFE53935)
+        // Audio
+        "mp3", "wav", "m4a", "flac", "ogg", "aac", "wma" -> Icons.Rounded.AudioFile to Color(0xFFF57C00)
+        // Lainnya
+        else -> Icons.Rounded.InsertDriveFile to Color(0xFF78909C)
+    }
+}
+
 @Composable
 fun FileIconOrThumb(file: File, sizeDp: Int) {
     var thumb by remember(file) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(file) { when { isImageFile(file) -> thumb = loadThumbnail(file, 128); isVideoFile(file) -> thumb = loadVideoThumbnail(file) } }
-    if (thumb != null) Image(thumb!!.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.size(sizeDp.dp).clip(RoundedCornerShape(4.dp)))
-    else Icon(when { file.isDirectory -> Icons.Rounded.Folder; isArchiveFile(file) -> Icons.Rounded.FolderZip; isImageFile(file) -> Icons.Rounded.Image; isVideoFile(file) -> Icons.Rounded.VideoFile; isAudioFile(file) -> Icons.Rounded.AudioFile; else -> Icons.Rounded.InsertDriveFile }, null, tint = when { file.isDirectory -> Color(0xFFFFCA28); isArchiveFile(file) -> Color(0xFF7B1FA2); isImageFile(file) -> Color(0xFF0288D1); isVideoFile(file) -> Color(0xFFE53935); isAudioFile(file) -> Color(0xFFE65100); else -> Color(0xFF0067C0) }, modifier = Modifier.size(sizeDp.dp))
+    LaunchedEffect(file) {
+        when {
+            isImageFile(file) -> thumb = loadThumbnail(file, 128)
+            isVideoFile(file) -> thumb = loadVideoThumbnail(file)
+        }
+    }
+    if (thumb != null) {
+        Image(
+            thumb!!.asImageBitmap(),
+            null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(sizeDp.dp).clip(RoundedCornerShape(4.dp))
+        )
+    } else {
+        val (icon, tint) = getFileIconAndTint(file)
+        Icon(icon, null, tint = tint, modifier = Modifier.size(sizeDp.dp))
+    }
 }
 
 @Composable
@@ -2032,7 +2111,7 @@ fun QuickAccessCard(item: PinnedItem, isSelected: Boolean, cardBg: Color, border
     var pointerType by remember { mutableStateOf(PointerType.Touch) }
     var menuExpanded by remember { mutableStateOf(false) }
     Box(modifier = modifier) {
-        Surface(color = cardBg, shape = RoundedCornerShape(8.dp), border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor), modifier = Modifier.fillMaxWidth().height(90.dp).adaptiveItemPointer { pointerType = it }.pointerInput(onUnpin) { if (onUnpin != null) awaitPointerEventScope { while (true) { val ev = awaitPointerEvent(); if (ev.buttons.isSecondaryPressed) { ev.changes.forEach { it.consume() }; menuExpanded = true } } } }.combinedClickable(onClick = { if (pointerType == PointerType.Mouse) onSelect() else onOpen() }, onDoubleClick = onOpen, onLongClick = { if (onUnpin != null) menuExpanded = true })) {
+        Surface(color = cardBg, shape = RoundedCornerShape(8.dp), border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor), modifier = Modifier.fillMaxWidth().height(90.dp).adaptiveItemPointer { pointerType = it }.pointerInput(onUnpin) { if (onUnpin != null) awaitPointerEventScope { while (true) { val ev = awaitPointerEvent(); if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) { ev.changes.forEach { it.consume() }; menuExpanded = true } } } }.combinedClickable(onClick = { if (pointerType == PointerType.Mouse) onSelect() else onOpen() }, onDoubleClick = onOpen, onLongClick = { if (onUnpin != null) menuExpanded = true })) {
             Box(modifier = Modifier.fillMaxSize().padding(10.dp)) {
                 Icon(Icons.Rounded.PushPin, null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f), modifier = Modifier.size(14.dp).align(Alignment.TopEnd))
                 Column(modifier = Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) { Icon(item.icon, null, tint = item.iconTint, modifier = Modifier.size(30.dp)); Spacer(modifier = Modifier.height(6.dp)); Text(item.label, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
@@ -2046,7 +2125,7 @@ fun QuickAccessCard(item: PinnedItem, isSelected: Boolean, cardBg: Color, border
 @Composable
 fun FileItemDetailsRow(file: File, isSelected: Boolean, isSelectionMode: Boolean, isDropHovered: Boolean, isPinned: Boolean, selectedBg: Color, onBoundsChanged: (Rect) -> Unit, onSelect: () -> Unit, onToggleSelect: () -> Unit, onOpen: () -> Unit, onEditText: () -> Unit, onContextTrigger: () -> Unit, onTogglePin: () -> Unit, onExtract: () -> Unit, onCompress: () -> Unit, onProperties: () -> Unit, onRename: () -> Unit, onCopy: () -> Unit, onMove: () -> Unit, onDelete: () -> Unit) {
     var menuExpanded by remember { mutableStateOf(false) }; var pointerType by remember { mutableStateOf(PointerType.Touch) }
-    Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(if (isDropHovered) Color(0xFF0067C0).copy(alpha = 0.2f) else if (isSelected) selectedBg else Color.Transparent).onGloballyPositioned { onBoundsChanged(it.boundsInRoot()) }.adaptiveItemPointer { pointerType = it }.pointerInput(Unit) { awaitPointerEventScope { while (true) { val event = awaitPointerEvent(); if (event.buttons.isSecondaryPressed) { event.changes.forEach { it.consume() }; onContextTrigger(); menuExpanded = true } } } }.combinedClickable(onClick = { if (pointerType == PointerType.Mouse) onSelect() else if (isSelectionMode) onToggleSelect() else onOpen() }, onDoubleClick = onOpen, onLongClick = { onContextTrigger(); menuExpanded = true })) {
+    Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(if (isDropHovered) Color(0xFF0067C0).copy(alpha = 0.2f) else if (isSelected) selectedBg else Color.Transparent).onGloballyPositioned { onBoundsChanged(it.boundsInRoot()) }.adaptiveItemPointer { pointerType = it }.pointerInput(Unit) { awaitPointerEventScope { while (true) { val event = awaitPointerEvent(); if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) { event.changes.forEach { it.consume() }; onContextTrigger(); menuExpanded = true } } } }.combinedClickable(onClick = { if (pointerType == PointerType.Mouse) onSelect() else if (isSelectionMode) onToggleSelect() else onOpen() }, onDoubleClick = onOpen, onLongClick = { onContextTrigger(); menuExpanded = true })) {
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(modifier = Modifier.weight(2.2f), verticalAlignment = Alignment.CenterVertically) { FileIconOrThumb(file, 18); Spacer(modifier = Modifier.width(8.dp)); Text(file.name, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             Text(formatDate(file.lastModified()), fontSize = 11.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f), modifier = Modifier.weight(1.3f))
@@ -2061,7 +2140,7 @@ fun FileItemDetailsRow(file: File, isSelected: Boolean, isSelectionMode: Boolean
 @Composable
 fun FileItemRow(file: File, isSelected: Boolean, isSelectionMode: Boolean, isDropHovered: Boolean, isPinned: Boolean, cardBg: Color, borderColor: Color, onBoundsChanged: (Rect) -> Unit, onSelect: () -> Unit, onToggleSelect: () -> Unit, onOpen: () -> Unit, onEditText: () -> Unit, onContextTrigger: () -> Unit, onTogglePin: () -> Unit, onExtract: () -> Unit, onCompress: () -> Unit, onProperties: () -> Unit, onRename: () -> Unit, onCopy: () -> Unit, onMove: () -> Unit, onDelete: () -> Unit) {
     var menuExpanded by remember { mutableStateOf(false) }; var pointerType by remember { mutableStateOf(PointerType.Touch) }
-    Surface(color = if (isDropHovered) Color(0xFF0067C0).copy(alpha = 0.16f) else cardBg, shape = RoundedCornerShape(6.dp), border = BorderStroke(if (isSelected || isDropHovered) 1.5.dp else 1.dp, borderColor), modifier = Modifier.fillMaxWidth().onGloballyPositioned { onBoundsChanged(it.boundsInRoot()) }.adaptiveItemPointer { pointerType = it }.pointerInput(Unit) { awaitPointerEventScope { while (true) { val event = awaitPointerEvent(); if (event.buttons.isSecondaryPressed) { event.changes.forEach { it.consume() }; onContextTrigger(); menuExpanded = true } } } }.combinedClickable(onClick = { if (pointerType == PointerType.Mouse) onSelect() else if (isSelectionMode) onToggleSelect() else onOpen() }, onDoubleClick = onOpen, onLongClick = { onContextTrigger(); menuExpanded = true })) {
+    Surface(color = if (isDropHovered) Color(0xFF0067C0).copy(alpha = 0.16f) else cardBg, shape = RoundedCornerShape(6.dp), border = BorderStroke(if (isSelected || isDropHovered) 1.5.dp else 1.dp, borderColor), modifier = Modifier.fillMaxWidth().onGloballyPositioned { onBoundsChanged(it.boundsInRoot()) }.adaptiveItemPointer { pointerType = it }.pointerInput(Unit) { awaitPointerEventScope { while (true) { val event = awaitPointerEvent(); if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) { event.changes.forEach { it.consume() }; onContextTrigger(); menuExpanded = true } } } }.combinedClickable(onClick = { if (pointerType == PointerType.Mouse) onSelect() else if (isSelectionMode) onToggleSelect() else onOpen() }, onDoubleClick = onOpen, onLongClick = { onContextTrigger(); menuExpanded = true })) {
         Row(modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             FileIconOrThumb(file, 28); Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) { Text(file.name, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(if (file.isDirectory) "Folder" else formatSize(file.length()), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)) }
@@ -2074,7 +2153,7 @@ fun FileItemRow(file: File, isSelected: Boolean, isSelectionMode: Boolean, isDro
 @Composable
 fun FileItemGrid(file: File, isSelected: Boolean, isSelectionMode: Boolean, isDropHovered: Boolean, isPinned: Boolean, cardBg: Color, borderColor: Color, onBoundsChanged: (Rect) -> Unit, onSelect: () -> Unit, onToggleSelect: () -> Unit, onOpen: () -> Unit, onEditText: () -> Unit, onContextTrigger: () -> Unit, onTogglePin: () -> Unit, onExtract: () -> Unit, onCompress: () -> Unit, onProperties: () -> Unit, onRename: () -> Unit, onCopy: () -> Unit, onMove: () -> Unit, onDelete: () -> Unit) {
     var menuExpanded by remember { mutableStateOf(false) }; var pointerType by remember { mutableStateOf(PointerType.Touch) }
-    Surface(color = if (isDropHovered) Color(0xFF0067C0).copy(alpha = 0.16f) else cardBg, shape = RoundedCornerShape(8.dp), border = BorderStroke(if (isSelected || isDropHovered) 1.5.dp else 1.dp, borderColor), modifier = Modifier.onGloballyPositioned { onBoundsChanged(it.boundsInRoot()) }.adaptiveItemPointer { pointerType = it }.pointerInput(Unit) { awaitPointerEventScope { while (true) { val event = awaitPointerEvent(); if (event.buttons.isSecondaryPressed) { event.changes.forEach { it.consume() }; onContextTrigger(); menuExpanded = true } } } }.combinedClickable(onClick = { if (pointerType == PointerType.Mouse) onSelect() else if (isSelectionMode) onToggleSelect() else onOpen() }, onDoubleClick = onOpen, onLongClick = { onContextTrigger(); menuExpanded = true })) {
+    Surface(color = if (isDropHovered) Color(0xFF0067C0).copy(alpha = 0.16f) else cardBg, shape = RoundedCornerShape(8.dp), border = BorderStroke(if (isSelected || isDropHovered) 1.5.dp else 1.dp, borderColor), modifier = Modifier.onGloballyPositioned { onBoundsChanged(it.boundsInRoot()) }.adaptiveItemPointer { pointerType = it }.pointerInput(Unit) { awaitPointerEventScope { while (true) { val event = awaitPointerEvent(); if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) { event.changes.forEach { it.consume() }; onContextTrigger(); menuExpanded = true } } } }.combinedClickable(onClick = { if (pointerType == PointerType.Mouse) onSelect() else if (isSelectionMode) onToggleSelect() else onOpen() }, onDoubleClick = onOpen, onLongClick = { onContextTrigger(); menuExpanded = true })) {
         Column(modifier = Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(modifier = Modifier.fillMaxWidth()) {
                 Box(modifier = Modifier.align(Alignment.Center)) { FileIconOrThumb(file, 42) }

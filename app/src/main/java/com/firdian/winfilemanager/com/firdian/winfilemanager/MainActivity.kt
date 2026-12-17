@@ -14,7 +14,6 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.StatFs
 import android.provider.Settings
-import android.util.LruCache
 import android.webkit.MimeTypeMap
 import android.widget.MediaController
 import android.widget.Toast
@@ -235,20 +234,6 @@ private const val KEY_HOME_QUICK_EXPANDED = "home_quick_access_expanded"
 private const val KEY_HOME_FAV_EXPANDED = "home_favorites_expanded"
 private const val KEY_HOME_RECENT_EXPANDED = "home_recent_expanded"
 
-private object ThumbnailCache {
-    private val maxMemoryKb = ((Runtime.getRuntime().maxMemory() / 1024L) / 8L).toInt().coerceAtLeast(4096)
-    private val cache = object : LruCache<String, Bitmap>(maxMemoryKb) {
-        override fun sizeOf(key: String, value: Bitmap): Int {
-            return (value.byteCount / 1024).coerceAtLeast(1)
-        }
-    }
-
-    fun get(key: String): Bitmap? = cache.get(key)?.takeIf { !it.isRecycled }
-    fun put(key: String, bitmap: Bitmap) {
-        if (!bitmap.isRecycled) cache.put(key, bitmap)
-    }
-}
-
 fun getRecycleBinDir(rootDir: File): File {
     val dir = File(rootDir, ".FinManagerRecycleBin")
     if (!dir.exists()) dir.mkdirs()
@@ -403,12 +388,10 @@ class MainActivity : ComponentActivity() {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             if (!Environment.isExternalStorageManager()) {
-                try {
-                    val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                        data = Uri.parse("package:$packageName")
-                    }
-                    startActivity(intent)
-                } catch (_: Exception) {}
+                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                startActivity(intent)
             }
         }
 
@@ -610,12 +593,6 @@ fun TabletFilesApp(
     val accentBlue = Color(0xFF0067C0)
     val selectedBg = if (isDarkMode) Color(0xFF004578) else Color(0xFFE3F2FD)
 
-    fun restoreRootFocus() {
-        try {
-            rootFocusRequester.requestFocus()
-        } catch (_: Exception) {}
-    }
-
     val defaultPinnedItems = remember {
         listOf(
             PinnedItem("Internal", Icons.Rounded.PhoneAndroid, Color(0xFF00A2ED), rootDir, isDefault = true),
@@ -696,18 +673,6 @@ fun TabletFilesApp(
         focusManager.clearFocus()
         selectedFiles = if (file in selectedFiles) selectedFiles - file else selectedFiles + file
         lastClickedFile = file
-        restoreRootFocus()
-    }
-
-    fun handleRightClickOnItem(file: File) {
-        focusManager.clearFocus()
-        showBgMenu = false
-        if (isCtrlDown) {
-            selectedFiles = if (file in selectedFiles) selectedFiles - file else selectedFiles + file
-        } else if (file !in selectedFiles) {
-            selectedFiles = setOf(file)
-        }
-        lastClickedFile = file
     }
 
     fun openTextEditor(file: File) {
@@ -772,7 +737,6 @@ fun TabletFilesApp(
         selectedFiles = emptySet()
         lastClickedFile = null
         itemBounds.clear()
-        restoreRootFocus()
     }
 
     fun goBack() {
@@ -794,7 +758,6 @@ fun TabletFilesApp(
             if (parent != null && parent.absolutePath.startsWith(rootDir.absolutePath)) navigateTo(false, parent, false, recordHistory = false)
             else navigateTo(true, rootDir, false, recordHistory = false)
         }
-        restoreRootFocus()
     }
 
     fun goForward() {
@@ -808,7 +771,6 @@ fun TabletFilesApp(
             }
             selectedFiles = emptySet(); itemBounds.clear()
         }
-        restoreRootFocus()
     }
 
     fun goUp() {
@@ -817,14 +779,12 @@ fun TabletFilesApp(
         val parent = activeTab.dir.parentFile
         if (parent != null && parent.absolutePath.startsWith(rootDir.absolutePath)) navigateTo(false, parent, false)
         else navigateTo(true, rootDir, false)
-        restoreRootFocus()
     }
 
     fun openNewTab() {
         focusManager.clearFocus()
         val newTab = ExplorerTab(id = nextTabId++, isHome = true, isRecycleBin = false, dir = rootDir)
         tabs = tabs + newTab; activeTabId = newTab.id; selectedFiles = emptySet(); itemBounds.clear()
-        restoreRootFocus()
     }
 
     fun closeActiveTab() {
@@ -832,7 +792,6 @@ fun TabletFilesApp(
         if (tabs.size <= 1) return
         val remaining = tabs.filter { it.id != activeTab.id }
         tabs = remaining; activeTabId = remaining.last().id; selectedFiles = emptySet(); itemBounds.clear()
-        restoreRootFocus()
     }
 
     fun moveActiveTab(delta: Int) {
@@ -844,7 +803,6 @@ fun TabletFilesApp(
             mutable.add(targetIdx, item)
             tabs = mutable
         }
-        restoreRootFocus()
     }
 
     fun handleMouseSelection(file: File, displayedList: List<File>) {
@@ -866,7 +824,6 @@ fun TabletFilesApp(
                 lastClickedFile = file
             }
         }
-        restoreRootFocus()
     }
 
     fun performUndo() {
@@ -1055,7 +1012,7 @@ fun TabletFilesApp(
         }
     }
 
-    LaunchedEffect(Unit) { restoreRootFocus() }
+    LaunchedEffect(Unit) { try { rootFocusRequester.requestFocus() } catch (_: Exception) {} }
 
     val recentFiles = remember(refreshTrigger, showHiddenItems) {
         listOf(File(rootDir, "Download"), File(rootDir, "Documents"))
@@ -1233,23 +1190,14 @@ fun TabletFilesApp(
     }
 
     BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .focusRequester(rootFocusRequester)
-            .focusable()
+        modifier = Modifier.fillMaxSize().focusRequester(rootFocusRequester).focusable()
             .onPreviewKeyEvent { keyEvent ->
-                isCtrlDown = keyEvent.isCtrlPressed || keyEvent.isMetaPressed
-                isShiftDown = keyEvent.isShiftPressed
+                isCtrlDown = keyEvent.isCtrlPressed; isShiftDown = keyEvent.isShiftPressed
                 if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                val ctrl = keyEvent.isCtrlPressed || keyEvent.isMetaPressed
-                val alt = keyEvent.isAltPressed
+                val ctrl = keyEvent.isCtrlPressed; val alt = keyEvent.isAltPressed
                 when {
                     ctrl && keyEvent.key == Key.Z -> { performUndo(); true }
-                    ctrl && keyEvent.key == Key.F && !activeTab.isHome && !activeTab.isRecycleBin -> {
-                        showSearchBarCompact = true
-                        try { searchFocusRequester.requestFocus() } catch (_: Exception) {}
-                        true
-                    }
+                    ctrl && keyEvent.key == Key.F && !activeTab.isHome && !activeTab.isRecycleBin -> { showSearchBarCompact = true; try { searchFocusRequester.requestFocus() } catch (_: Exception) {}; true }
                     ctrl && keyEvent.key == Key.A && !activeTab.isHome && !activeTab.isRecycleBin -> { selectedFiles = displayedFiles.toSet(); true }
                     ctrl && keyEvent.key == Key.C && selectedFiles.isNotEmpty() -> { clipboard = FileClipboard(selectedFiles.toList(), ClipboardAction.COPY); Toast.makeText(context, "${selectedFiles.size} item disalin", Toast.LENGTH_SHORT).show(); true }
                     ctrl && keyEvent.key == Key.X && selectedFiles.isNotEmpty() -> { clipboard = FileClipboard(selectedFiles.toList(), ClipboardAction.MOVE); Toast.makeText(context, "${selectedFiles.size} item dipotong", Toast.LENGTH_SHORT).show(); true }
@@ -1259,7 +1207,7 @@ fun TabletFilesApp(
                     keyEvent.key == Key.Delete && selectedFiles.isNotEmpty() && !activeTab.isHome && !activeTab.isRecycleBin -> { filesToDelete = selectedFiles.toList(); true }
                     keyEvent.key == Key.F2 && selectedFiles.size == 1 && !activeTab.isHome && !activeTab.isRecycleBin -> { val f = selectedFiles.first(); fileToRename = f; renameText = f.name; true }
                     keyEvent.key == Key.F5 -> { refreshTrigger++; true }
-                    keyEvent.key == Key.Escape && selectedFiles.isNotEmpty() -> { selectedFiles = emptySet(); focusManager.clearFocus(); restoreRootFocus(); true }
+                    keyEvent.key == Key.Escape && selectedFiles.isNotEmpty() -> { selectedFiles = emptySet(); focusManager.clearFocus(); true }
                     alt && keyEvent.key == Key.DirectionLeft -> { goBack(); true }
                     alt && keyEvent.key == Key.DirectionRight -> { goForward(); true }
                     alt && keyEvent.key == Key.DirectionUp -> { goUp(); true }
@@ -1275,30 +1223,29 @@ fun TabletFilesApp(
                 // 1. TAB BAR
                 Row(modifier = Modifier.fillMaxWidth().background(sidebarBg).padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (isCompact) IconButton(onClick = { focusManager.clearFocus(); scope.launch { drawerState.open() } }, modifier = Modifier.size(34.dp)) { Icon(Icons.Rounded.Menu, contentDescription = "Menu", modifier = Modifier.size(20.dp)) }
-                    LazyRow(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        items(tabs, key = { it.id }) { tab ->
-                            val isSelected = tab.id == activeTab.id
-                            val tabTitle = when { tab.isHome -> "Home"; tab.isRecycleBin -> "Recycle Bin"; tab.dir == rootDir -> "Internal"; else -> tab.dir.name }
-                            Surface(
-                                color = if (isSelected) cardBg else Color.Transparent,
-                                shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 6.dp, bottomEnd = 6.dp),
-                                border = if (isSelected) BorderStroke(1.dp, borderColor) else null,
-                                modifier = Modifier.height(34.dp).widthIn(min = 100.dp, max = 180.dp).clickable { focusManager.clearFocus(); activeTabId = tab.id; searchQuery = ""; showSearchBarCompact = false; selectedFiles = emptySet(); itemBounds.clear(); restoreRootFocus() }
-                            ) {
-                                Row(modifier = Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(when { tab.isHome -> Icons.Rounded.Home; tab.isRecycleBin -> Icons.Rounded.DeleteOutline; else -> Icons.Rounded.Folder }, contentDescription = null, tint = when { tab.isHome -> accentBlue; tab.isRecycleBin -> Color(0xFFE53935); else -> Color(0xFFFFCA28) }, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(tabTitle, fontSize = 12.sp, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                    if (tabs.size > 1) IconButton(onClick = { val r = tabs.filter { it.id != tab.id }; tabs = r; if (activeTabId == tab.id) activeTabId = r.last().id; selectedFiles = emptySet(); itemBounds.clear(); restoreRootFocus() }, modifier = Modifier.size(20.dp)) { Icon(Icons.Rounded.Close, contentDescription = "Close Tab", modifier = Modifier.size(13.dp)) }
+                    Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                        LazyRow(modifier = Modifier.weight(1f, fill = false), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            items(tabs, key = { it.id }) { tab ->
+                                val isSelected = tab.id == activeTab.id
+                                val tabTitle = when { tab.isHome -> "Home"; tab.isRecycleBin -> "Recycle Bin"; tab.dir == rootDir -> "Internal"; else -> tab.dir.name }
+                                Surface(
+                                    color = if (isSelected) cardBg else Color.Transparent,
+                                    shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 6.dp, bottomEnd = 6.dp),
+                                    border = if (isSelected) BorderStroke(1.dp, borderColor) else null,
+                                    modifier = Modifier.height(34.dp).widthIn(min = 100.dp, max = 180.dp).clickable { focusManager.clearFocus(); activeTabId = tab.id; searchQuery = ""; showSearchBarCompact = false; selectedFiles = emptySet(); itemBounds.clear() }
+                                ) {
+                                    Row(modifier = Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(when { tab.isHome -> Icons.Rounded.Home; tab.isRecycleBin -> Icons.Rounded.DeleteOutline; else -> Icons.Rounded.Folder }, contentDescription = null, tint = when { tab.isHome -> accentBlue; tab.isRecycleBin -> Color(0xFFE53935); else -> Color(0xFFFFCA28) }, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(tabTitle, fontSize = 12.sp, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                        if (tabs.size > 1) IconButton(onClick = { val r = tabs.filter { it.id != tab.id }; tabs = r; if (activeTabId == tab.id) activeTabId = r.last().id; selectedFiles = emptySet(); itemBounds.clear() }, modifier = Modifier.size(20.dp)) { Icon(Icons.Rounded.Close, contentDescription = "Close Tab", modifier = Modifier.size(13.dp)) }
+                                    }
                                 }
                             }
                         }
+                        Spacer(modifier = Modifier.width(4.dp))
+                        IconButton(onClick = { openNewTab() }, modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.Add, contentDescription = "New Tab", modifier = Modifier.size(18.dp)) }
                     }
-                    if (tabs.size > 1) {
-                        IconButton(onClick = { moveActiveTab(-1) }, modifier = Modifier.size(28.dp)) { Icon(Icons.Rounded.ChevronLeft, contentDescription = "Move Tab Left", modifier = Modifier.size(16.dp)) }
-                        IconButton(onClick = { moveActiveTab(1) }, modifier = Modifier.size(28.dp)) { Icon(Icons.Rounded.ChevronRight, contentDescription = "Move Tab Right", modifier = Modifier.size(16.dp)) }
-                    }
-                    IconButton(onClick = { openNewTab() }, modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.Add, contentDescription = "New Tab", modifier = Modifier.size(18.dp)) }
                     IconButton(onClick = { startStorageAnalysis() }, modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.PieChart, contentDescription = "Storage Analysis", modifier = Modifier.size(18.dp)) }
                     IconButton(onClick = onToggleTheme, modifier = Modifier.size(32.dp)) { Icon(if (isDarkMode) Icons.Rounded.LightMode else Icons.Rounded.DarkMode, contentDescription = "Theme", modifier = Modifier.size(18.dp)) }
                 }
@@ -1311,7 +1258,7 @@ fun TabletFilesApp(
                             if (!isCompact) {
                                 IconButton(onClick = { goForward() }, enabled = activeTab.forwardStack.isNotEmpty(), modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.ArrowForward, contentDescription = "Forward", modifier = Modifier.size(17.dp)) }
                                 IconButton(onClick = { goUp() }, enabled = !activeTab.isHome && !activeTab.isRecycleBin && activeTab.dir.absolutePath != rootDir.absolutePath, modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.ArrowUpward, contentDescription = "Up", modifier = Modifier.size(17.dp)) }
-                                IconButton(onClick = { focusManager.clearFocus(); refreshTrigger++; restoreRootFocus() }, modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", modifier = Modifier.size(17.dp)) }
+                                IconButton(onClick = { focusManager.clearFocus(); refreshTrigger++ }, modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", modifier = Modifier.size(17.dp)) }
                             }
                             Spacer(modifier = Modifier.width(4.dp))
                             Surface(color = windowBg, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, borderColor), modifier = Modifier.weight(1f).height(34.dp)) {
@@ -1382,7 +1329,7 @@ fun TabletFilesApp(
                                                 Icon(
                                                     Icons.Rounded.Close,
                                                     contentDescription = "Clear search",
-                                                    modifier = Modifier.size(14.dp).clickable { searchQuery = ""; restoreRootFocus() },
+                                                    modifier = Modifier.size(14.dp).clickable { searchQuery = "" },
                                                     tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
                                                 )
                                                 Spacer(modifier = Modifier.width(4.dp))
@@ -1625,7 +1572,6 @@ fun TabletFilesApp(
                                 .clickable(interactionSource = bgInteractionSource, indication = null) {
                                     focusManager.clearFocus()
                                     selectedFiles = emptySet()
-                                    restoreRootFocus()
                                 }
                         ) {
                             Column(modifier = Modifier.fillMaxSize()) {
@@ -1653,7 +1599,7 @@ fun TabletFilesApp(
                                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                                         rowItems.forEach { item ->
                                                             val isSelected = selectedFiles.any { it.absolutePath == item.dir.absolutePath }
-                                                            QuickAccessCard(item, isSelected, if (isSelected) selectedBg else cardBg, if (isSelected) accentBlue else borderColor, Modifier.weight(1f), { selectedFiles = setOf(item.dir); restoreRootFocus() }, { if (!item.dir.exists()) item.dir.mkdirs(); navigateTo(false, item.dir, false) }, if (!item.isDefault) { { togglePinFolder(item.dir) } } else null)
+                                                            QuickAccessCard(item, isSelected, if (isSelected) selectedBg else cardBg, if (isSelected) accentBlue else borderColor, Modifier.weight(1f), { selectedFiles = setOf(item.dir) }, { if (!item.dir.exists()) item.dir.mkdirs(); navigateTo(false, item.dir, false) }, if (!item.isDefault) { { togglePinFolder(item.dir) } } else null)
                                                         }
                                                         if (rowItems.size < columns) repeat(columns - rowItems.size) { Spacer(modifier = Modifier.weight(1f)) }
                                                     }
@@ -1697,7 +1643,7 @@ fun TabletFilesApp(
                                                                 .background(if (isFavSelected) selectedBg else cardBg.copy(alpha = 0.65f))
                                                                 .adaptiveItemPointer { favPointerType = it }
                                                                 .combinedClickable(
-                                                                    onClick = { if (favPointerType == PointerType.Mouse) { selectedFiles = setOf(favFile); restoreRootFocus() } else openFileSmart(favFile, favoriteFiles) },
+                                                                    onClick = { if (favPointerType == PointerType.Mouse) selectedFiles = setOf(favFile) else openFileSmart(favFile, favoriteFiles) },
                                                                     onDoubleClick = { openFileSmart(favFile, favoriteFiles) }
                                                                 )
                                                                 .padding(horizontal = 10.dp, vertical = if (compactView) 5.dp else 7.dp),
@@ -1748,7 +1694,7 @@ fun TabletFilesApp(
                                                 val isRecentSelected = selectedFiles.any { it.absolutePath == file.absolutePath }
                                                 var recentPointerType by remember { mutableStateOf(PointerType.Touch) }
                                                 @OptIn(ExperimentalFoundationApi::class)
-                                                Row(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(if (isRecentSelected) selectedBg else Color.Transparent).adaptiveItemPointer { recentPointerType = it }.combinedClickable(onClick = { if (recentPointerType == PointerType.Mouse) { selectedFiles = setOf(file); restoreRootFocus() } else openFileSmart(file, recentFiles) }, onDoubleClick = { openFileSmart(file, recentFiles) }).padding(horizontal = 8.dp, vertical = if (compactView) 5.dp else 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Row(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(if (isRecentSelected) selectedBg else Color.Transparent).adaptiveItemPointer { recentPointerType = it }.combinedClickable(onClick = { if (recentPointerType == PointerType.Mouse) selectedFiles = setOf(file) else openFileSmart(file, recentFiles) }, onDoubleClick = { openFileSmart(file, recentFiles) }).padding(horizontal = 8.dp, vertical = if (compactView) 5.dp else 7.dp), verticalAlignment = Alignment.CenterVertically) {
                                                     FileIconOrThumb(file, 22); Spacer(modifier = Modifier.width(10.dp))
                                                     Text(displayNameFor(file), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1.8f))
                                                     if (!isCompact) {
@@ -1771,7 +1717,7 @@ fun TabletFilesApp(
                                                 val isDriveSelected = selectedFiles.any { it.absolutePath == drive.dir.absolutePath }
                                                 var drivePointerType by remember { mutableStateOf(PointerType.Touch) }
                                                 @OptIn(ExperimentalFoundationApi::class)
-                                                Surface(color = if (isDriveSelected) selectedBg else cardBg, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, if (isDriveSelected) accentBlue else borderColor), modifier = Modifier.widthIn(min = 250.dp, max = 310.dp).adaptiveItemPointer { drivePointerType = it }.combinedClickable(onClick = { if (drivePointerType == PointerType.Mouse) { selectedFiles = setOf(drive.dir); restoreRootFocus() } else navigateTo(false, drive.dir, false) }, onDoubleClick = { navigateTo(false, drive.dir, false) })) {
+                                                Surface(color = if (isDriveSelected) selectedBg else cardBg, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, if (isDriveSelected) accentBlue else borderColor), modifier = Modifier.widthIn(min = 250.dp, max = 310.dp).adaptiveItemPointer { drivePointerType = it }.combinedClickable(onClick = { if (drivePointerType == PointerType.Mouse) selectedFiles = setOf(drive.dir) else navigateTo(false, drive.dir, false) }, onDoubleClick = { navigateTo(false, drive.dir, false) })) {
                                                     Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                                                         Icon(if (drive.isInternal) Icons.Rounded.Storage else Icons.Rounded.Usb, contentDescription = null, tint = if (drive.isInternal) Color(0xFF455A64) else Color(0xFF00897B), modifier = Modifier.size(34.dp))
                                                         Spacer(modifier = Modifier.width(12.dp))
@@ -1827,7 +1773,6 @@ fun TabletFilesApp(
                                                         isTile = viewMode == ViewMode.TILES,
                                                         isSelected = isSelected,
                                                         isSelectionMode = isSelectionMode,
-                                                        showCheckbox = showItemCheckboxes,
                                                         isDropHovered = isDropHover,
                                                         isPinned = file.isDirectory && isFolderPinned(file),
                                                         isFavorite = isFavorite(file),
@@ -1839,7 +1784,7 @@ fun TabletFilesApp(
                                                         onOpen = { openFileSmart(file, displayedFiles) },
                                                         onEditText = { openTextEditor(file) },
                                                         onToggleFavorite = { toggleFavorite(file) },
-                                                        onContextTrigger = { handleRightClickOnItem(file) },
+                                                        onContextTrigger = { focusManager.clearFocus(); showBgMenu = false; if (file !in selectedFiles) selectedFiles = setOf(file) },
                                                         onTogglePin = { togglePinFolder(file) },
                                                         onExtract = { activeJob = scope.launch { busyMessage = "Mengekstrak ${file.name}..."; busyProgress = null; val ok = extractArchive(file, File(activeTab.dir, file.nameWithoutExtension), archivePassword.ifBlank { null }); busyMessage = null; activeJob = null; Toast.makeText(context, if (ok) "Berhasil diekstrak" else "Gagal mengekstrak", Toast.LENGTH_SHORT).show(); if (ok) refreshTrigger++ } },
                                                         onCompress = { val t = if (selectedFiles.size > 1 && file in selectedFiles) selectedFiles.toList() else listOf(file); compressTargetFiles = t; compressZipName = if (t.size == 1) t.first().nameWithoutExtension else "archive"; showCompressDialog = true },
@@ -1855,7 +1800,6 @@ fun TabletFilesApp(
                                         viewMode == ViewMode.DETAILS -> {
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Row(modifier = Modifier.fillMaxWidth().background(cardBg).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                    if (showItemCheckboxes) Spacer(modifier = Modifier.width(28.dp))
                                                     Text("Name", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(2.2f).clickable { sortOption = if (sortOption == SortOption.NAME_ASC) SortOption.NAME_DESC else SortOption.NAME_ASC })
                                                     Text("Date modified", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1.3f).clickable { sortOption = if (sortOption == SortOption.DATE_DESC) SortOption.DATE_ASC else SortOption.DATE_DESC })
                                                     Text("Type", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(0.9f).clickable { sortOption = if (sortOption == SortOption.TYPE_ASC) SortOption.NAME_ASC else SortOption.TYPE_ASC })
@@ -1866,7 +1810,7 @@ fun TabletFilesApp(
                                                     items(displayedFiles, key = { it.absolutePath }) { file ->
                                                         val isSelected = selectedFiles.any { it.absolutePath == file.absolutePath }
                                                         val isDropHover = hoveredDropFolder?.absolutePath == file.absolutePath
-                                                        FileItemDetailsRow(file, displayNameFor(file), compactView, isSelected, isSelectionMode, showItemCheckboxes, isDropHover, file.isDirectory && isFolderPinned(file), isFavorite(file), selectedBg, { itemBounds[file] = it }, { handleMouseSelection(file, displayedFiles) }, { toggleFileSelection(file) }, { openFileSmart(file, displayedFiles) }, { openTextEditor(file) }, { toggleFavorite(file) }, { handleRightClickOnItem(file) }, { togglePinFolder(file) }, { activeJob = scope.launch { busyMessage = "Mengekstrak ${file.name}..."; busyProgress = null; val ok = extractArchive(file, File(activeTab.dir, file.nameWithoutExtension), archivePassword.ifBlank { null }); busyMessage = null; activeJob = null; Toast.makeText(context, if (ok) "Berhasil diekstrak" else "Gagal mengekstrak", Toast.LENGTH_SHORT).show(); if (ok) refreshTrigger++ } }, { val t = if (selectedFiles.size > 1 && file in selectedFiles) selectedFiles.toList() else listOf(file); compressTargetFiles = t; compressZipName = if (t.size == 1) t.first().nameWithoutExtension else "archive"; showCompressDialog = true }, { propertiesTarget = file; showPropertiesDialog = true }, { fileToRename = file; renameText = file.name }, { clipboard = FileClipboard(if (selectedFiles.size > 1 && file in selectedFiles) selectedFiles.toList() else listOf(file), ClipboardAction.COPY) }, { clipboard = FileClipboard(if (selectedFiles.size > 1 && file in selectedFiles) selectedFiles.toList() else listOf(file), ClipboardAction.MOVE) }, { filesToDelete = if (selectedFiles.size > 1 && file in selectedFiles) selectedFiles.toList() else listOf(file) })
+                                                        FileItemDetailsRow(file, displayNameFor(file), compactView, isSelected, isSelectionMode, isDropHover, file.isDirectory && isFolderPinned(file), isFavorite(file), selectedBg, { itemBounds[file] = it }, { handleMouseSelection(file, displayedFiles) }, { toggleFileSelection(file) }, { openFileSmart(file, displayedFiles) }, { openTextEditor(file) }, { toggleFavorite(file) }, { focusManager.clearFocus(); showBgMenu = false; if (file !in selectedFiles) selectedFiles = setOf(file) }, { togglePinFolder(file) }, { activeJob = scope.launch { busyMessage = "Mengekstrak ${file.name}..."; busyProgress = null; val ok = extractArchive(file, File(activeTab.dir, file.nameWithoutExtension), archivePassword.ifBlank { null }); busyMessage = null; activeJob = null; Toast.makeText(context, if (ok) "Berhasil diekstrak" else "Gagal mengekstrak", Toast.LENGTH_SHORT).show(); if (ok) refreshTrigger++ } }, { val t = if (selectedFiles.size > 1 && file in selectedFiles) selectedFiles.toList() else listOf(file); compressTargetFiles = t; compressZipName = if (t.size == 1) t.first().nameWithoutExtension else "archive"; showCompressDialog = true }, { propertiesTarget = file; showPropertiesDialog = true }, { fileToRename = file; renameText = file.name }, { clipboard = FileClipboard(if (selectedFiles.size > 1 && file in selectedFiles) selectedFiles.toList() else listOf(file), ClipboardAction.COPY) }, { clipboard = FileClipboard(if (selectedFiles.size > 1 && file in selectedFiles) selectedFiles.toList() else listOf(file), ClipboardAction.MOVE) }, { filesToDelete = if (selectedFiles.size > 1 && file in selectedFiles) selectedFiles.toList() else listOf(file) })
                                                     }
                                                 }
                                             }
@@ -1877,7 +1821,7 @@ fun TabletFilesApp(
                                                 items(displayedFiles, key = { it.absolutePath }) { file ->
                                                     val isSelected = selectedFiles.any { it.absolutePath == file.absolutePath }
                                                     val isDropHover = hoveredDropFolder?.absolutePath == file.absolutePath
-                                                    FileItemRow(file, displayNameFor(file), compactView, isContentMode, isSelected, isSelectionMode, showItemCheckboxes, isDropHover, file.isDirectory && isFolderPinned(file), isFavorite(file), if (isSelected) selectedBg else cardBg, if (isDropHover || isSelected) accentBlue else borderColor, { itemBounds[file] = it }, { handleMouseSelection(file, displayedFiles) }, { toggleFileSelection(file) }, { openFileSmart(file, displayedFiles) }, { openTextEditor(file) }, { toggleFavorite(file) }, { handleRightClickOnItem(file) }, { togglePinFolder(file) }, { activeJob = scope.launch { busyMessage = "Mengekstrak ${file.name}..."; busyProgress = null; val ok = extractArchive(file, File(activeTab.dir, file.nameWithoutExtension), archivePassword.ifBlank { null }); busyMessage = null; activeJob = null; Toast.makeText(context, if (ok) "Berhasil diekstrak" else "Gagal mengekstrak", Toast.LENGTH_SHORT).show(); if (ok) refreshTrigger++ } }, { val t = if (selectedFiles.size > 1 && file in selectedFiles) selectedFiles.toList() else listOf(file); compressTargetFiles = t; compressZipName = if (t.size == 1) t.first().nameWithoutExtension else "archive"; showCompressDialog = true }, { propertiesTarget = file; showPropertiesDialog = true }, { fileToRename = file; renameText = file.name }, { clipboard = FileClipboard(if (selectedFiles.size > 1 && file in selectedFiles) selectedFiles.toList() else listOf(file), ClipboardAction.COPY) }, { clipboard = FileClipboard(if (selectedFiles.size > 1 && file in selectedFiles) selectedFiles.toList() else listOf(file), ClipboardAction.MOVE) }, { filesToDelete = if (selectedFiles.size > 1 && file in selectedFiles) selectedFiles.toList() else listOf(file) })
+                                                    FileItemRow(file, displayNameFor(file), compactView, isContentMode, isSelected, isSelectionMode, isDropHover, file.isDirectory && isFolderPinned(file), isFavorite(file), if (isSelected) selectedBg else cardBg, if (isDropHover || isSelected) accentBlue else borderColor, { itemBounds[file] = it }, { handleMouseSelection(file, displayedFiles) }, { toggleFileSelection(file) }, { openFileSmart(file, displayedFiles) }, { openTextEditor(file) }, { toggleFavorite(file) }, { focusManager.clearFocus(); showBgMenu = false; if (file !in selectedFiles) selectedFiles = setOf(file) }, { togglePinFolder(file) }, { activeJob = scope.launch { busyMessage = "Mengekstrak ${file.name}..."; busyProgress = null; val ok = extractArchive(file, File(activeTab.dir, file.nameWithoutExtension), archivePassword.ifBlank { null }); busyMessage = null; activeJob = null; Toast.makeText(context, if (ok) "Berhasil diekstrak" else "Gagal mengekstrak", Toast.LENGTH_SHORT).show(); if (ok) refreshTrigger++ } }, { val t = if (selectedFiles.size > 1 && file in selectedFiles) selectedFiles.toList() else listOf(file); compressTargetFiles = t; compressZipName = if (t.size == 1) t.first().nameWithoutExtension else "archive"; showCompressDialog = true }, { propertiesTarget = file; showPropertiesDialog = true }, { fileToRename = file; renameText = file.name }, { clipboard = FileClipboard(if (selectedFiles.size > 1 && file in selectedFiles) selectedFiles.toList() else listOf(file), ClipboardAction.COPY) }, { clipboard = FileClipboard(if (selectedFiles.size > 1 && file in selectedFiles) selectedFiles.toList() else listOf(file), ClipboardAction.MOVE) }, { filesToDelete = if (selectedFiles.size > 1 && file in selectedFiles) selectedFiles.toList() else listOf(file) })
                                                 }
                                             }
                                         }
@@ -1889,7 +1833,7 @@ fun TabletFilesApp(
                                         draggingFiles.isNotEmpty() && hoveredDropFolder != null -> "Lepaskan untuk memindahkan ke \"${hoveredDropFolder!!.name}\""
                                         draggingFiles.isNotEmpty() -> "Menyeret ${draggingFiles.size} item..."
                                         activeTab.isRecycleBin -> "${displayedTrash.size} items di Recycle Bin"
-                                        activeTab.isHome -> "Touch: Tap buka  |  Mouse: Klik pilih, 2x klik buka, Ctrl+Klik kanan multi-select"
+                                        activeTab.isHome -> "Tap untuk membuka (Touch)  |  2x klik (Mouse)"
                                         selectedFiles.size > 1 -> "${displayedFiles.size} items  |  ${selectedFiles.size} dipilih"
                                         selectedFiles.size == 1 -> "${displayedFiles.size} items  |  ${selectedFiles.first().name}"
                                         else -> "${displayedFiles.size} items  |  ${viewMode.label}"
@@ -1915,7 +1859,7 @@ fun TabletFilesApp(
                         }
 
                         Box(modifier = Modifier.offset { bgMenuOffset }) {
-                            DropdownMenu(expanded = showBgMenu, onDismissRequest = { showBgMenu = false; showSortSubmenu = false; restoreRootFocus() }) {
+                            DropdownMenu(expanded = showBgMenu, onDismissRequest = { showBgMenu = false; showSortSubmenu = false }) {
                                 if (activeTab.isRecycleBin) {
                                     DropdownMenuItem(text = { Text("Empty Recycle Bin", color = Color(0xFFE53935)) }, leadingIcon = { Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = Color(0xFFE53935)) }, enabled = trashEntries.isNotEmpty(), onClick = { showBgMenu = false; showEmptyBinDialog = true })
                                     HorizontalDivider()
@@ -1957,8 +1901,12 @@ fun TabletFilesApp(
                         }
                     }
 
-                    if (!isCompact && (showPreviewPane || showDetailsPane) && !activeTab.isHome && !activeTab.isRecycleBin) {
-                        PreviewPane(selectedFiles.singleOrNull(), cardBg, borderColor) { openTextEditor(it) }
+                    if (!isCompact && !activeTab.isHome && !activeTab.isRecycleBin) {
+                        if (showDetailsPane) {
+                            DetailsPane(selectedFiles.singleOrNull(), cardBg, borderColor)
+                        } else if (showPreviewPane) {
+                            PreviewPane(selectedFiles.singleOrNull(), cardBg, borderColor) { openTextEditor(it) }
+                        }
                     }
                 }
             }
@@ -1973,7 +1921,7 @@ fun TabletFilesApp(
         var name by remember { mutableStateOf("") }
         var url by remember { mutableStateOf("http://") }
         AlertDialog(
-            onDismissRequest = { showAddServerDialog = false; restoreRootFocus() },
+            onDismissRequest = { showAddServerDialog = false },
             title = { Text("Tambah Server Jaringan") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1988,17 +1936,16 @@ fun TabletFilesApp(
                         networkServers = networkServers + srv
                         saveNetworkServers(context, networkServers)
                         showAddServerDialog = false
-                        restoreRootFocus()
                     }
                 }) { Text("Simpan") }
             },
-            dismissButton = { TextButton(onClick = { showAddServerDialog = false; restoreRootFocus() }) { Text("Batal") } }
+            dismissButton = { TextButton(onClick = { showAddServerDialog = false }) { Text("Batal") } }
         )
     }
 
     serverToBrowse?.let { srv ->
         AlertDialog(
-            onDismissRequest = { serverToBrowse = null; restoreRootFocus() },
+            onDismissRequest = { serverToBrowse = null },
             title = { Text(srv.name) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2017,7 +1964,6 @@ fun TabletFilesApp(
                         busyMessage = null; activeJob = null
                         Toast.makeText(context, if (ok) "Diunduh ke Download/$outName" else "Gagal mengunduh dari server", Toast.LENGTH_SHORT).show()
                         if (ok) refreshTrigger++
-                        restoreRootFocus()
                     }
                 }) { Text("Unduh") }
             },
@@ -2027,9 +1973,8 @@ fun TabletFilesApp(
                         networkServers = networkServers.filter { it.id != srv.id }
                         saveNetworkServers(context, networkServers)
                         serverToBrowse = null
-                        restoreRootFocus()
                     }) { Text("Hapus", color = Color(0xFFE53935)) }
-                    TextButton(onClick = { serverToBrowse = null; restoreRootFocus() }) { Text("Tutup") }
+                    TextButton(onClick = { serverToBrowse = null }) { Text("Tutup") }
                 }
             }
         )
@@ -2053,7 +1998,7 @@ fun TabletFilesApp(
             }
         }
         AlertDialog(
-            onDismissRequest = { audioPlayerTarget = null; restoreRootFocus() },
+            onDismissRequest = { audioPlayerTarget = null },
             title = { Text(audioFile.name, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2069,12 +2014,12 @@ fun TabletFilesApp(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { audioPlayerTarget = null; restoreRootFocus() }) { Text("Tutup") } }
+            confirmButton = { TextButton(onClick = { audioPlayerTarget = null }) { Text("Tutup") } }
         )
     }
 
     videoPlayerTarget?.let { videoFile ->
-        Dialog(onDismissRequest = { videoPlayerTarget = null; restoreRootFocus() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Dialog(onDismissRequest = { videoPlayerTarget = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
                 AndroidView(
                     factory = { ctx ->
@@ -2088,7 +2033,7 @@ fun TabletFilesApp(
                     },
                     modifier = Modifier.fillMaxSize().align(Alignment.Center)
                 )
-                IconButton(onClick = { videoPlayerTarget = null; restoreRootFocus() }, modifier = Modifier.align(Alignment.TopEnd).padding(12.dp).background(Color(0x88000000), RoundedCornerShape(50))) {
+                IconButton(onClick = { videoPlayerTarget = null }, modifier = Modifier.align(Alignment.TopEnd).padding(12.dp).background(Color(0x88000000), RoundedCornerShape(50))) {
                     Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
                 }
             }
@@ -2101,7 +2046,7 @@ fun TabletFilesApp(
         var scale by remember(currentImg) { mutableStateOf(1f) }
         var offset by remember(currentImg) { mutableStateOf(Offset.Zero) }
         LaunchedEffect(currentImg) { fullBitmap = loadThumbnail(currentImg, 1440) }
-        Dialog(onDismissRequest = { showImageViewer = false; restoreRootFocus() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Dialog(onDismissRequest = { showImageViewer = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Box(
                 modifier = Modifier.fillMaxSize().background(Color.Black)
                     .pointerInput(currentImg) {
@@ -2123,7 +2068,7 @@ fun TabletFilesApp(
                     Text(currentImg.name, color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     if (scale > 1.05f) TextButton(onClick = { scale = 1f; offset = Offset.Zero }) { Text("Reset Zoom", color = Color.Cyan, fontSize = 11.sp) }
                     Text("${imageViewerIndex + 1} / ${imageViewerList.size}", color = Color.LightGray, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp))
-                    IconButton(onClick = { showImageViewer = false; restoreRootFocus() }) { Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White) }
+                    IconButton(onClick = { showImageViewer = false }) { Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White) }
                 }
 
                 if (imageViewerList.size > 1) {
@@ -2135,13 +2080,13 @@ fun TabletFilesApp(
     }
 
     textEditorTarget?.let { targetFile ->
-        Dialog(onDismissRequest = { textEditorTarget = null; restoreRootFocus() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Dialog(onDismissRequest = { textEditorTarget = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(modifier = Modifier.fillMaxSize().padding(18.dp), shape = RoundedCornerShape(12.dp), color = cardBg) {
                 Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(targetFile.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { textEditorTarget = null; restoreRootFocus() }) { Text("Batal") }
-                        Button(onClick = { scope.launch { val ok = withContext(Dispatchers.IO) { try { targetFile.writeText(textEditorContent); true } catch (_: Exception) { false } }; Toast.makeText(context, if (ok) "File disimpan" else "Gagal menyimpan", Toast.LENGTH_SHORT).show(); if (ok) { refreshTrigger++; textEditorTarget = null; restoreRootFocus() } } }) { Text("Save") }
+                        TextButton(onClick = { textEditorTarget = null }) { Text("Batal") }
+                        Button(onClick = { scope.launch { val ok = withContext(Dispatchers.IO) { try { targetFile.writeText(textEditorContent); true } catch (_: Exception) { false } }; Toast.makeText(context, if (ok) "File disimpan" else "Gagal menyimpan", Toast.LENGTH_SHORT).show(); if (ok) { refreshTrigger++; textEditorTarget = null } } }) { Text("Save") }
                     }
                     HorizontalDivider(color = borderColor, modifier = Modifier.padding(vertical = 6.dp))
                     if (isLoadingTextEditor) Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -2153,7 +2098,7 @@ fun TabletFilesApp(
 
     if (showStorageAnalysis) {
         AlertDialog(
-            onDismissRequest = { showStorageAnalysis = false; restoreRootFocus() },
+            onDismissRequest = { showStorageAnalysis = false },
             title = {
                 Column {
                     Text("Storage Analysis", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -2214,7 +2159,7 @@ fun TabletFilesApp(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showStorageAnalysis = false; restoreRootFocus() }) { Text("Tutup") } }
+            confirmButton = { TextButton(onClick = { showStorageAnalysis = false }) { Text("Tutup") } }
         )
     }
 
@@ -2236,7 +2181,7 @@ fun TabletFilesApp(
 
     pendingPasteConflict?.let { (clip, count) ->
         AlertDialog(
-            onDismissRequest = { pendingPasteConflict = null; restoreRootFocus() }, title = { Text("Konflik Nama File") }, text = { Text("Ditemukan $count file/folder dengan nama yang sama di folder tujuan.") },
+            onDismissRequest = { pendingPasteConflict = null }, title = { Text("Konflik Nama File") }, text = { Text("Ditemukan $count file/folder dengan nama yang sama di folder tujuan.") },
             confirmButton = { TextButton(onClick = { pendingPasteConflict = null; executePasteWithConflict(clip, activeTab.dir, ConflictChoice.REPLACE) }) { Text("Replace", color = Color(0xFFE53935)) } },
             dismissButton = { Row { TextButton(onClick = { pendingPasteConflict = null; executePasteWithConflict(clip, activeTab.dir, ConflictChoice.SKIP) }) { Text("Skip") }; TextButton(onClick = { pendingPasteConflict = null; executePasteWithConflict(clip, activeTab.dir, ConflictChoice.KEEP_BOTH) }) { Text("Keep both") } } }
         )
@@ -2244,7 +2189,7 @@ fun TabletFilesApp(
 
     if (showBatchRenameDialog) {
         AlertDialog(
-            onDismissRequest = { showBatchRenameDialog = false; restoreRootFocus() }, title = { Text("Batch Rename (${selectedFiles.size} items)") },
+            onDismissRequest = { showBatchRenameDialog = false }, title = { Text("Batch Rename (${selectedFiles.size} items)") },
             text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Text("Hasil: ${batchRenamePrefix.ifBlank { "File" }} (1).ext, dst.", fontSize = 12.sp); OutlinedTextField(value = batchRenamePrefix, onValueChange = { batchRenamePrefix = it }, singleLine = true) } },
             confirmButton = {
                 TextButton(onClick = {
@@ -2253,10 +2198,9 @@ fun TabletFilesApp(
                     targets.forEachIndexed { idx, file -> val ext = if (!file.isDirectory && file.extension.isNotEmpty()) ".${file.extension}" else ""; val nf = File(file.parentFile, "$prefix (${idx + 1})$ext"); if (!nf.exists() && file.renameTo(nf)) renamedPairs.add(file to nf) }
                     if (renamedPairs.isNotEmpty()) undoStack = (undoStack + UndoAction.BatchRename(renamedPairs)).takeLast(15)
                     Toast.makeText(context, "${renamedPairs.size} file di-rename (Ctrl+Z untuk Undo)", Toast.LENGTH_SHORT).show(); selectedFiles = emptySet(); refreshTrigger++
-                    restoreRootFocus()
                 }) { Text("Rename All") }
             },
-            dismissButton = { TextButton(onClick = { showBatchRenameDialog = false; restoreRootFocus() }) { Text("Batal") } }
+            dismissButton = { TextButton(onClick = { showBatchRenameDialog = false }) { Text("Batal") } }
         )
     }
 
@@ -2265,13 +2209,13 @@ fun TabletFilesApp(
         AlertDialog(
             onDismissRequest = {}, title = { Text("Memproses...", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
             text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { Text(msg, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis); if (progressVal != null) { LinearProgressIndicator(progress = { progressVal.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))); Text("${(progressVal * 100).toInt()}%", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) } else LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) } },
-            confirmButton = { TextButton(onClick = { activeJob?.cancel(); activeJob = null; busyMessage = null; busyProgress = null; Toast.makeText(context, "Operasi dibatalkan", Toast.LENGTH_SHORT).show(); restoreRootFocus() }) { Text("Cancel", color = Color(0xFFE53935)) } }
+            confirmButton = { TextButton(onClick = { activeJob?.cancel(); activeJob = null; busyMessage = null; busyProgress = null; Toast.makeText(context, "Operasi dibatalkan", Toast.LENGTH_SHORT).show() }) { Text("Cancel", color = Color(0xFFE53935)) } }
         )
     }
 
     archiveToOpen?.let { archive ->
         AlertDialog(
-            onDismissRequest = { archiveToOpen = null; archivePassword = ""; restoreRootFocus() },
+            onDismissRequest = { archiveToOpen = null; archivePassword = "" },
             title = { Column { Text(archive.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(when { isLoadingArchive -> "Membaca isi arsip..."; archiveNeedsPassword -> "Memerlukan password"; else -> "${archiveEntries.size} item ditemukan" }, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)) } },
             text = {
                 if (isLoadingArchive) Box(modifier = Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -2291,29 +2235,29 @@ fun TabletFilesApp(
                 }
             },
             confirmButton = { if (archiveEntries.isNotEmpty()) TextButton(onClick = { val ta = archive; val pwd = archivePassword.ifBlank { null }; archiveToOpen = null; activeJob = scope.launch { busyMessage = "Mengekstrak ${ta.name}..."; busyProgress = null; val dest = File(ta.parentFile ?: activeTab.dir, ta.nameWithoutExtension); val ok = extractArchive(ta, dest, pwd); busyMessage = null; activeJob = null; Toast.makeText(context, if (ok) "Berhasil diekstrak ke ${dest.name}" else "Gagal mengekstrak", Toast.LENGTH_SHORT).show(); if (ok) refreshTrigger++ } }) { Text("Ekstrak Semua") } },
-            dismissButton = { Row { TextButton(onClick = { val f = archive; archiveToOpen = null; openFile(context, f) }) { Text("Open with...") }; TextButton(onClick = { archiveToOpen = null; archivePassword = ""; restoreRootFocus() }) { Text("Tutup") } } }
+            dismissButton = { Row { TextButton(onClick = { val f = archive; archiveToOpen = null; openFile(context, f) }) { Text("Open with...") }; TextButton(onClick = { archiveToOpen = null; archivePassword = "" }) { Text("Tutup") } } }
         )
     }
 
-    if (showExitDialog) AlertDialog(onDismissRequest = { showExitDialog = false; restoreRootFocus() }, title = { Text("Keluar dari aplikasi?") }, text = { Text("Apakah Anda yakin ingin menutup FinManager?") }, confirmButton = { TextButton(onClick = { showExitDialog = false; activity?.finish() }) { Text("Keluar", color = Color(0xFFE53935)) } }, dismissButton = { TextButton(onClick = { showExitDialog = false; restoreRootFocus() }) { Text("Batal") } })
-    if (showEmptyBinDialog) AlertDialog(onDismissRequest = { showEmptyBinDialog = false; restoreRootFocus() }, title = { Text("Kosongkan Recycle Bin?") }, text = { Text("Semua ${trashEntries.size} item di dalam Recycle Bin akan dihapus permanen.") }, confirmButton = { TextButton(onClick = { showEmptyBinDialog = false; emptyRecycleBin(); restoreRootFocus() }) { Text("Kosongkan", color = Color(0xFFE53935)) } }, dismissButton = { TextButton(onClick = { showEmptyBinDialog = false; restoreRootFocus() }) { Text("Batal") } })
+    if (showExitDialog) AlertDialog(onDismissRequest = { showExitDialog = false }, title = { Text("Keluar dari aplikasi?") }, text = { Text("Apakah Anda yakin ingin menutup FinManager?") }, confirmButton = { TextButton(onClick = { showExitDialog = false; activity?.finish() }) { Text("Keluar", color = Color(0xFFE53935)) } }, dismissButton = { TextButton(onClick = { showExitDialog = false }) { Text("Batal") } })
+    if (showEmptyBinDialog) AlertDialog(onDismissRequest = { showEmptyBinDialog = false }, title = { Text("Kosongkan Recycle Bin?") }, text = { Text("Semua ${trashEntries.size} item di dalam Recycle Bin akan dihapus permanen.") }, confirmButton = { TextButton(onClick = { showEmptyBinDialog = false; emptyRecycleBin() }) { Text("Kosongkan", color = Color(0xFFE53935)) } }, dismissButton = { TextButton(onClick = { showEmptyBinDialog = false }) { Text("Batal") } })
 
     if (showCompressDialog) {
         AlertDialog(
-            onDismissRequest = { showCompressDialog = false; restoreRootFocus() }, title = { Text("Compress to ZIP") },
+            onDismissRequest = { showCompressDialog = false }, title = { Text("Compress to ZIP") },
             text = { OutlinedTextField(value = compressZipName, onValueChange = { compressZipName = it }, placeholder = { Text("Nama file arsip") }, singleLine = true) },
             confirmButton = {
                 TextButton(onClick = {
                     val raw = compressZipName.trim().ifEmpty { "archive" }; val finalName = if (raw.lowercase().endsWith(".zip")) raw else "$raw.zip"; val targets = compressTargetFiles; showCompressDialog = false
-                    activeJob = scope.launch { busyMessage = "Mengompres ke $finalName..."; busyProgress = 0f; val ok = compressToZip(targets, File(activeTab.dir, finalName)) { p, n -> scope.launch(Dispatchers.Main) { busyProgress = p; busyMessage = "Mengompres: $n" } }; busyMessage = null; busyProgress = null; activeJob = null; Toast.makeText(context, if (ok) "Berhasil dibuat: $finalName" else "Gagal mengompres file", Toast.LENGTH_SHORT).show(); if (ok) { selectedFiles = emptySet(); refreshTrigger++ }; restoreRootFocus() }
+                    activeJob = scope.launch { busyMessage = "Mengompres ke $finalName..."; busyProgress = 0f; val ok = compressToZip(targets, File(activeTab.dir, finalName)) { p, n -> scope.launch(Dispatchers.Main) { busyProgress = p; busyMessage = "Mengompres: $n" } }; busyMessage = null; busyProgress = null; activeJob = null; Toast.makeText(context, if (ok) "Berhasil dibuat: $finalName" else "Gagal mengompres file", Toast.LENGTH_SHORT).show(); if (ok) { selectedFiles = emptySet(); refreshTrigger++ } }
                 }) { Text("Create ZIP") }
             },
-            dismissButton = { TextButton(onClick = { showCompressDialog = false; restoreRootFocus() }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { showCompressDialog = false }) { Text("Cancel") } }
         )
     }
 
-    if (showNewFolderDialog) AlertDialog(onDismissRequest = { showNewFolderDialog = false; restoreRootFocus() }, title = { Text("New Folder") }, text = { OutlinedTextField(value = newFolderName, onValueChange = { newFolderName = it }, singleLine = true) }, confirmButton = { TextButton(onClick = { val t = newFolderName.trim(); if (t.isNotEmpty() && File(activeTab.dir, t).mkdir()) refreshTrigger++; newFolderName = ""; showNewFolderDialog = false; restoreRootFocus() }) { Text("Create") } }, dismissButton = { TextButton(onClick = { newFolderName = ""; showNewFolderDialog = false; restoreRootFocus() }) { Text("Cancel") } })
-    if (showNewTextFileDialog) AlertDialog(onDismissRequest = { showNewTextFileDialog = false; restoreRootFocus() }, title = { Text("New Text File") }, text = { OutlinedTextField(value = newTextFileName, onValueChange = { newTextFileName = it }, placeholder = { Text("catatan.txt") }, singleLine = true) }, confirmButton = { TextButton(onClick = { val r = newTextFileName.trim(); if (r.isNotEmpty()) { val fn = if (r.contains(".")) r else "$r.txt"; if (try { File(activeTab.dir, fn).createNewFile() } catch (_: Exception) { false }) refreshTrigger++ }; newTextFileName = ""; showNewTextFileDialog = false; restoreRootFocus() }) { Text("Create") } }, dismissButton = { TextButton(onClick = { newTextFileName = ""; showNewTextFileDialog = false; restoreRootFocus() }) { Text("Cancel") } })
+    if (showNewFolderDialog) AlertDialog(onDismissRequest = { showNewFolderDialog = false }, title = { Text("New Folder") }, text = { OutlinedTextField(value = newFolderName, onValueChange = { newFolderName = it }, singleLine = true) }, confirmButton = { TextButton(onClick = { val t = newFolderName.trim(); if (t.isNotEmpty() && File(activeTab.dir, t).mkdir()) refreshTrigger++; newFolderName = ""; showNewFolderDialog = false }) { Text("Create") } }, dismissButton = { TextButton(onClick = { newFolderName = ""; showNewFolderDialog = false }) { Text("Cancel") } })
+    if (showNewTextFileDialog) AlertDialog(onDismissRequest = { showNewTextFileDialog = false }, title = { Text("New Text File") }, text = { OutlinedTextField(value = newTextFileName, onValueChange = { newTextFileName = it }, placeholder = { Text("catatan.txt") }, singleLine = true) }, confirmButton = { TextButton(onClick = { val r = newTextFileName.trim(); if (r.isNotEmpty()) { val fn = if (r.contains(".")) r else "$r.txt"; if (try { File(activeTab.dir, fn).createNewFile() } catch (_: Exception) { false }) refreshTrigger++ }; newTextFileName = ""; showNewTextFileDialog = false }) { Text("Create") } }, dismissButton = { TextButton(onClick = { newTextFileName = ""; showNewTextFileDialog = false }) { Text("Cancel") } })
 
     if (showPropertiesDialog) {
         val target = propertiesTarget
@@ -2325,7 +2269,7 @@ fun TabletFilesApp(
         LaunchedEffect(target) { if (target != null) { stats = calculateFileStats(target); if (target.extension.equals("apk", true)) apkDetails = readApkDetails(context, target) } }
         val currentInfo = getStorageSummary(rootDir)
         AlertDialog(
-            onDismissRequest = { showPropertiesDialog = false; propertiesTarget = null; restoreRootFocus() }, title = { Text(if (target != null) "${target.name} Properties" else "Properties", fontSize = 15.sp) },
+            onDismissRequest = { showPropertiesDialog = false; propertiesTarget = null }, title = { Text(if (target != null) "${target.name} Properties" else "Properties", fontSize = 15.sp) },
             text = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (target != null) {
@@ -2345,20 +2289,20 @@ fun TabletFilesApp(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showPropertiesDialog = false; propertiesTarget = null; restoreRootFocus() }) { Text("OK") } }
+            confirmButton = { TextButton(onClick = { showPropertiesDialog = false; propertiesTarget = null }) { Text("OK") } }
         )
     }
 
     if (filesToDelete.isNotEmpty()) {
         val label = if (filesToDelete.size == 1) "\"${filesToDelete.first().name}\"" else "${filesToDelete.size} item"
-        AlertDialog(onDismissRequest = { filesToDelete = emptyList(); restoreRootFocus() }, title = { Text("Pindahkan ke Recycle Bin?") }, text = { Text("Pindahkan $label ke Recycle Bin?") }, confirmButton = { TextButton(onClick = { val t = filesToDelete; filesToDelete = emptyList(); moveToRecycleBin(t); restoreRootFocus() }) { Text("Hapus", color = Color(0xFFE53935)) } }, dismissButton = { TextButton(onClick = { filesToDelete = emptyList(); restoreRootFocus() }) { Text("Batal") } })
+        AlertDialog(onDismissRequest = { filesToDelete = emptyList() }, title = { Text("Pindahkan ke Recycle Bin?") }, text = { Text("Pindahkan $label ke Recycle Bin?") }, confirmButton = { TextButton(onClick = { val t = filesToDelete; filesToDelete = emptyList(); moveToRecycleBin(t) }) { Text("Hapus", color = Color(0xFFE53935)) } }, dismissButton = { TextButton(onClick = { filesToDelete = emptyList() }) { Text("Batal") } })
     }
 
     fileToRename?.let { target ->
         AlertDialog(
-            onDismissRequest = { fileToRename = null; restoreRootFocus() }, title = { Text("Rename") }, text = { OutlinedTextField(value = renameText, onValueChange = { renameText = it }, singleLine = true) },
-            confirmButton = { TextButton(onClick = { val t = renameText.trim(); if (t.isNotEmpty() && t != target.name) { val nf = File(target.parentFile, t); if (target.renameTo(nf)) { undoStack = (undoStack + UndoAction.Rename(target, nf)).takeLast(15); selectedFiles = setOf(nf); refreshTrigger++ } }; fileToRename = null; restoreRootFocus() }) { Text("Save") } },
-            dismissButton = { TextButton(onClick = { fileToRename = null; restoreRootFocus() }) { Text("Cancel") } }
+            onDismissRequest = { fileToRename = null }, title = { Text("Rename") }, text = { OutlinedTextField(value = renameText, onValueChange = { renameText = it }, singleLine = true) },
+            confirmButton = { TextButton(onClick = { val t = renameText.trim(); if (t.isNotEmpty() && t != target.name) { val nf = File(target.parentFile, t); if (target.renameTo(nf)) { undoStack = (undoStack + UndoAction.Rename(target, nf)).takeLast(15); selectedFiles = setOf(nf); refreshTrigger++ } }; fileToRename = null }) { Text("Save") } },
+            dismissButton = { TextButton(onClick = { fileToRename = null }) { Text("Cancel") } }
         )
     }
 }
@@ -2562,7 +2506,7 @@ fun WindowsCommandBar(
                     Icon(Icons.Rounded.ExpandMore, null, tint = if (!isHome) activeColor.copy(alpha = 0.7f) else disabledColor, modifier = Modifier.size(15.dp))
                 }
                 DropdownMenu(expanded = sortMenuExpanded, onDismissRequest = { sortMenuExpanded = false }) {
-                    SortOption.entries.forEach { opt ->
+                    SortOption.values().forEach { opt ->
                         DropdownMenuItem(
                             text = {
                                 Text(
@@ -2596,53 +2540,53 @@ fun WindowsCommandBar(
                     onDismissRequest = { viewMenuExpanded = false; showSubmenuExpanded = false },
                     offset = DpOffset(0.dp, 4.dp)
                 ) {
-                    ViewMode.entries.forEach { mode ->
-                        val selected = viewMode == mode
+                    if (!showSubmenuExpanded) {
+                        ViewMode.values().forEach { mode ->
+                            val selected = viewMode == mode
+                            DropdownMenuItem(
+                                text = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        ActiveDot(selected)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Icon(mode.icon, null, modifier = Modifier.size(16.dp), tint = activeColor.copy(alpha = 0.8f))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(mode.label, fontSize = 12.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                                    }
+                                },
+                                onClick = { onSelectView(mode); viewMenuExpanded = false; showSubmenuExpanded = false }
+                            )
+                        }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
                         DropdownMenuItem(
                             text = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    ActiveDot(selected)
+                                    ActiveDot(showDetailsPane)
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Icon(mode.icon, null, modifier = Modifier.size(16.dp), tint = activeColor.copy(alpha = 0.8f))
+                                    Icon(Icons.Rounded.Info, null, modifier = Modifier.size(16.dp), tint = activeColor.copy(alpha = 0.8f))
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text(mode.label, fontSize = 12.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                                    Text("Details pane", fontSize = 12.sp, fontWeight = if (showDetailsPane) FontWeight.SemiBold else FontWeight.Normal)
                                 }
                             },
-                            onClick = { onSelectView(mode); viewMenuExpanded = false; showSubmenuExpanded = false }
+                            onClick = { onToggleDetailsPane(); viewMenuExpanded = false; showSubmenuExpanded = false }
                         )
-                    }
 
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        DropdownMenuItem(
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    ActiveDot(showPreviewPane)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Icon(Icons.Rounded.VerticalSplit, null, modifier = Modifier.size(16.dp), tint = activeColor.copy(alpha = 0.8f))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Preview pane", fontSize = 12.sp, fontWeight = if (showPreviewPane) FontWeight.SemiBold else FontWeight.Normal)
+                                }
+                            },
+                            onClick = { onTogglePreviewPane(); viewMenuExpanded = false; showSubmenuExpanded = false }
+                        )
 
-                    DropdownMenuItem(
-                        text = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                ActiveDot(showDetailsPane)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Icon(Icons.Rounded.Info, null, modifier = Modifier.size(16.dp), tint = activeColor.copy(alpha = 0.8f))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Details pane", fontSize = 12.sp, fontWeight = if (showDetailsPane) FontWeight.SemiBold else FontWeight.Normal)
-                            }
-                        },
-                        onClick = { onToggleDetailsPane(); viewMenuExpanded = false; showSubmenuExpanded = false }
-                    )
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
-                    DropdownMenuItem(
-                        text = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                ActiveDot(showPreviewPane)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Icon(Icons.Rounded.VerticalSplit, null, modifier = Modifier.size(16.dp), tint = activeColor.copy(alpha = 0.8f))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Preview pane", fontSize = 12.sp, fontWeight = if (showPreviewPane) FontWeight.SemiBold else FontWeight.Normal)
-                            }
-                        },
-                        onClick = { onTogglePreviewPane(); viewMenuExpanded = false; showSubmenuExpanded = false }
-                    )
-
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-
-                    Box {
                         DropdownMenuItem(
                             text = {
                                 Row(
@@ -2657,63 +2601,68 @@ fun WindowsCommandBar(
                                     Icon(Icons.Rounded.ChevronRight, null, modifier = Modifier.size(16.dp))
                                 }
                             },
-                            onClick = { showSubmenuExpanded = !showSubmenuExpanded }
+                            onClick = { showSubmenuExpanded = true }
                         )
-
-                        DropdownMenu(
-                            expanded = showSubmenuExpanded,
-                            onDismissRequest = { showSubmenuExpanded = false },
-                            offset = DpOffset(195.dp, (-42).dp)
-                        ) {
-                            DropdownMenuItem(
-                                text = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        ActiveDot(compactView)
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Icon(Icons.Rounded.DensitySmall, null, modifier = Modifier.size(15.dp), tint = if (compactView) accentBlue else activeColor.copy(alpha = 0.75f))
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Compact view", fontSize = 12.sp, fontWeight = if (compactView) FontWeight.SemiBold else FontWeight.Normal)
-                                    }
-                                },
-                                onClick = { onToggleCompactView(); viewMenuExpanded = false; showSubmenuExpanded = false }
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        ActiveDot(showItemCheckboxes)
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Icon(if (showItemCheckboxes) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank, null, modifier = Modifier.size(15.dp), tint = if (showItemCheckboxes) accentBlue else activeColor.copy(alpha = 0.75f))
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Item check boxes", fontSize = 12.sp, fontWeight = if (showItemCheckboxes) FontWeight.SemiBold else FontWeight.Normal)
-                                    }
-                                },
-                                onClick = { onToggleItemCheckboxes(); viewMenuExpanded = false; showSubmenuExpanded = false }
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        ActiveDot(showFileExtensions)
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Icon(Icons.Rounded.Description, null, modifier = Modifier.size(15.dp), tint = if (showFileExtensions) accentBlue else activeColor.copy(alpha = 0.75f))
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text("File name extensions", fontSize = 12.sp, fontWeight = if (showFileExtensions) FontWeight.SemiBold else FontWeight.Normal)
-                                    }
-                                },
-                                onClick = { onToggleFileExtensions(); viewMenuExpanded = false; showSubmenuExpanded = false }
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        ActiveDot(showHiddenItems)
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Icon(if (showHiddenItems) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff, null, modifier = Modifier.size(15.dp), tint = if (showHiddenItems) accentBlue else activeColor.copy(alpha = 0.75f))
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Hidden items", fontSize = 12.sp, fontWeight = if (showHiddenItems) FontWeight.SemiBold else FontWeight.Normal)
-                                    }
-                                },
-                                onClick = { onToggleHidden(); viewMenuExpanded = false; showSubmenuExpanded = false }
-                            )
-                        }
+                    } else {
+                        DropdownMenuItem(
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.ChevronLeft, null, modifier = Modifier.size(16.dp), tint = accentBlue)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Show", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = accentBlue)
+                                }
+                            },
+                            onClick = { showSubmenuExpanded = false }
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        DropdownMenuItem(
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    ActiveDot(compactView)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Icon(Icons.Rounded.DensitySmall, null, modifier = Modifier.size(15.dp), tint = if (compactView) accentBlue else activeColor.copy(alpha = 0.75f))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Compact view", fontSize = 12.sp, fontWeight = if (compactView) FontWeight.SemiBold else FontWeight.Normal)
+                                }
+                            },
+                            onClick = { onToggleCompactView(); viewMenuExpanded = false; showSubmenuExpanded = false }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    ActiveDot(showItemCheckboxes)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Icon(if (showItemCheckboxes) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank, null, modifier = Modifier.size(15.dp), tint = if (showItemCheckboxes) accentBlue else activeColor.copy(alpha = 0.75f))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Item check boxes", fontSize = 12.sp, fontWeight = if (showItemCheckboxes) FontWeight.SemiBold else FontWeight.Normal)
+                                }
+                            },
+                            onClick = { onToggleItemCheckboxes(); viewMenuExpanded = false; showSubmenuExpanded = false }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    ActiveDot(showFileExtensions)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Icon(Icons.Rounded.Description, null, modifier = Modifier.size(15.dp), tint = if (showFileExtensions) accentBlue else activeColor.copy(alpha = 0.75f))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("File name extensions", fontSize = 12.sp, fontWeight = if (showFileExtensions) FontWeight.SemiBold else FontWeight.Normal)
+                                }
+                            },
+                            onClick = { onToggleFileExtensions(); viewMenuExpanded = false; showSubmenuExpanded = false }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    ActiveDot(showHiddenItems)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Icon(if (showHiddenItems) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff, null, modifier = Modifier.size(15.dp), tint = if (showHiddenItems) accentBlue else activeColor.copy(alpha = 0.75f))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Hidden items", fontSize = 12.sp, fontWeight = if (showHiddenItems) FontWeight.SemiBold else FontWeight.Normal)
+                                }
+                            },
+                            onClick = { onToggleHidden(); viewMenuExpanded = false; showSubmenuExpanded = false }
+                        )
                     }
                 }
             }
@@ -2791,9 +2740,9 @@ fun WindowsCommandBar(
             }
         }
 
-        Spacer(modifier = Modifier.width(12.dp))
+        Spacer(modifier = Modifier.weight(1f, fill = true))
 
-        val rightDetailsActive = showPreviewPane && !isHome && !isRecycleBin
+        val rightDetailsActive = showDetailsPane && !isHome && !isRecycleBin
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
@@ -2864,6 +2813,36 @@ fun BreadcrumbChip(text: String, onClick: () -> Unit) {
 }
 
 @Composable
+fun DetailsPane(file: File?, cardBg: Color, borderColor: Color) {
+    Surface(color = cardBg, border = BorderStroke(1.dp, borderColor), modifier = Modifier.width(260.dp).fillMaxHeight()) {
+        if (file == null) {
+            Box(modifier = Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+                Text("Pilih 1 item untuk melihat detail", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+            }
+        } else {
+            val childCount = remember(file) {
+                if (file.isDirectory) file.listFiles()?.size ?: 0 else null
+            }
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(modifier = Modifier.fillMaxWidth().height(96.dp), contentAlignment = Alignment.Center) {
+                    FileIconOrThumb(file, 52)
+                }
+                Text(file.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                HorizontalDivider(color = borderColor)
+                Text("Type: ${getFileTypeLabel(file)}", fontSize = 11.sp)
+                if (file.isDirectory) {
+                    Text("Items: ${childCount ?: 0}", fontSize = 11.sp)
+                } else {
+                    Text("Size: ${formatSize(file.length())}", fontSize = 11.sp)
+                }
+                Text("Modified: ${formatDate(file.lastModified())}", fontSize = 11.sp)
+                Text("Path: ${file.absolutePath}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f))
+            }
+        }
+    }
+}
+
+@Composable
 fun PreviewPane(file: File?, cardBg: Color, borderColor: Color, onEditText: (File) -> Unit) {
     Surface(color = cardBg, border = BorderStroke(1.dp, borderColor), modifier = Modifier.width(260.dp).fillMaxHeight()) {
         if (file == null) Box(modifier = Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) { Text("Pilih 1 file untuk melihat pratinjau", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)) }
@@ -2917,21 +2896,11 @@ fun getFileIconAndTint(file: File): Pair<ImageVector, Color> {
 
 @Composable
 fun FileIconOrThumb(file: File, sizeDp: Int) {
-    val cacheKey = remember(file, sizeDp) {
-        val sz = sizeDp.coerceAtLeast(128) * 2
-        if (isImageFile(file)) "img_${file.absolutePath}_${file.lastModified()}_$sz"
-        else if (isVideoFile(file)) "vid_${file.absolutePath}_${file.lastModified()}"
-        else null
-    }
-    var thumb by remember(cacheKey) { mutableStateOf(cacheKey?.let { ThumbnailCache.get(it) }) }
-    LaunchedEffect(cacheKey) {
-        if (cacheKey != null && thumb == null) {
-            thumb = when {
-                isImageFile(file) -> loadThumbnail(file, sizeDp.coerceAtLeast(128) * 2)
-                isVideoFile(file) -> loadVideoThumbnail(file)
-                else -> null
-            }
-            thumb?.let { ThumbnailCache.put(cacheKey, it) }
+    var thumb by remember(file) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(file) {
+        when {
+            isImageFile(file) -> thumb = loadThumbnail(file, sizeDp.coerceAtLeast(128) * 2)
+            isVideoFile(file) -> thumb = loadVideoThumbnail(file)
         }
     }
     if (thumb != null) {
@@ -2987,15 +2956,11 @@ fun QuickAccessCard(item: PinnedItem, isSelected: Boolean, cardBg: Color, border
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun FileItemDetailsRow(file: File, label: String, compactView: Boolean, isSelected: Boolean, isSelectionMode: Boolean, showCheckbox: Boolean, isDropHovered: Boolean, isPinned: Boolean, isFavorite: Boolean, selectedBg: Color, onBoundsChanged: (Rect) -> Unit, onSelect: () -> Unit, onToggleSelect: () -> Unit, onOpen: () -> Unit, onEditText: () -> Unit, onToggleFavorite: () -> Unit, onContextTrigger: () -> Unit, onTogglePin: () -> Unit, onExtract: () -> Unit, onCompress: () -> Unit, onProperties: () -> Unit, onRename: () -> Unit, onCopy: () -> Unit, onMove: () -> Unit, onDelete: () -> Unit) {
+fun FileItemDetailsRow(file: File, label: String, compactView: Boolean, isSelected: Boolean, isSelectionMode: Boolean, isDropHovered: Boolean, isPinned: Boolean, isFavorite: Boolean, selectedBg: Color, onBoundsChanged: (Rect) -> Unit, onSelect: () -> Unit, onToggleSelect: () -> Unit, onOpen: () -> Unit, onEditText: () -> Unit, onToggleFavorite: () -> Unit, onContextTrigger: () -> Unit, onTogglePin: () -> Unit, onExtract: () -> Unit, onCompress: () -> Unit, onProperties: () -> Unit, onRename: () -> Unit, onCopy: () -> Unit, onMove: () -> Unit, onDelete: () -> Unit) {
     var menuExpanded by remember { mutableStateOf(false) }; var pointerType by remember { mutableStateOf(PointerType.Touch) }
     val vPad = if (compactView) 3.dp else 6.dp
-    Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(if (isDropHovered) Color(0xFF0067C0).copy(alpha = 0.2f) else if (isSelected) selectedBg else Color.Transparent).onGloballyPositioned { onBoundsChanged(it.boundsInRoot()) }.adaptiveItemPointer { pointerType = it }.pointerInput(Unit) { awaitPointerEventScope { while (true) { val event = awaitPointerEvent(PointerEventPass.Initial); if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) { event.changes.forEach { it.consume() }; onContextTrigger(); menuExpanded = true } } } }.combinedClickable(onClick = { if (pointerType == PointerType.Mouse) onSelect() else if (isSelectionMode) onToggleSelect() else onOpen() }, onDoubleClick = onOpen, onLongClick = { onContextTrigger(); menuExpanded = true })) {
+    Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(if (isDropHovered) Color(0xFF0067C0).copy(alpha = 0.2f) else if (isSelected) selectedBg else Color.Transparent).onGloballyPositioned { onBoundsChanged(it.boundsInRoot()) }.adaptiveItemPointer { pointerType = it }.pointerInput(Unit) { awaitPointerEventScope { while (true) { val event = awaitPointerEvent(); if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) { event.changes.forEach { it.consume() }; onContextTrigger(); menuExpanded = true } } } }.combinedClickable(onClick = { if (pointerType == PointerType.Mouse) onSelect() else if (isSelectionMode) onToggleSelect() else onOpen() }, onDoubleClick = onOpen, onLongClick = { onContextTrigger(); menuExpanded = true })) {
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = vPad), verticalAlignment = Alignment.CenterVertically) {
-            if (showCheckbox) {
-                Checkbox(checked = isSelected, onCheckedChange = { onToggleSelect() }, modifier = Modifier.size(24.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-            }
             Row(modifier = Modifier.weight(2.2f), verticalAlignment = Alignment.CenterVertically) {
                 FileIconOrThumb(file, if (compactView) 16 else 18); Spacer(modifier = Modifier.width(8.dp)); Text(label, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (isFavorite) {
@@ -3013,16 +2978,12 @@ fun FileItemDetailsRow(file: File, label: String, compactView: Boolean, isSelect
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun FileItemRow(file: File, label: String, compactView: Boolean, isContentMode: Boolean, isSelected: Boolean, isSelectionMode: Boolean, showCheckbox: Boolean, isDropHovered: Boolean, isPinned: Boolean, isFavorite: Boolean, cardBg: Color, borderColor: Color, onBoundsChanged: (Rect) -> Unit, onSelect: () -> Unit, onToggleSelect: () -> Unit, onOpen: () -> Unit, onEditText: () -> Unit, onToggleFavorite: () -> Unit, onContextTrigger: () -> Unit, onTogglePin: () -> Unit, onExtract: () -> Unit, onCompress: () -> Unit, onProperties: () -> Unit, onRename: () -> Unit, onCopy: () -> Unit, onMove: () -> Unit, onDelete: () -> Unit) {
+fun FileItemRow(file: File, label: String, compactView: Boolean, isContentMode: Boolean, isSelected: Boolean, isSelectionMode: Boolean, isDropHovered: Boolean, isPinned: Boolean, isFavorite: Boolean, cardBg: Color, borderColor: Color, onBoundsChanged: (Rect) -> Unit, onSelect: () -> Unit, onToggleSelect: () -> Unit, onOpen: () -> Unit, onEditText: () -> Unit, onToggleFavorite: () -> Unit, onContextTrigger: () -> Unit, onTogglePin: () -> Unit, onExtract: () -> Unit, onCompress: () -> Unit, onProperties: () -> Unit, onRename: () -> Unit, onCopy: () -> Unit, onMove: () -> Unit, onDelete: () -> Unit) {
     var menuExpanded by remember { mutableStateOf(false) }; var pointerType by remember { mutableStateOf(PointerType.Touch) }
     val vPad = if (compactView) 4.dp else 8.dp
     val iconSz = if (isContentMode) 34 else if (compactView) 22 else 28
-    Surface(color = if (isDropHovered) Color(0xFF0067C0).copy(alpha = 0.16f) else cardBg, shape = RoundedCornerShape(6.dp), border = BorderStroke(if (isSelected || isDropHovered) 1.5.dp else 1.dp, borderColor), modifier = Modifier.fillMaxWidth().onGloballyPositioned { onBoundsChanged(it.boundsInRoot()) }.adaptiveItemPointer { pointerType = it }.pointerInput(Unit) { awaitPointerEventScope { while (true) { val event = awaitPointerEvent(PointerEventPass.Initial); if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) { event.changes.forEach { it.consume() }; onContextTrigger(); menuExpanded = true } } } }.combinedClickable(onClick = { if (pointerType == PointerType.Mouse) onSelect() else if (isSelectionMode) onToggleSelect() else onOpen() }, onDoubleClick = onOpen, onLongClick = { onContextTrigger(); menuExpanded = true })) {
+    Surface(color = if (isDropHovered) Color(0xFF0067C0).copy(alpha = 0.16f) else cardBg, shape = RoundedCornerShape(6.dp), border = BorderStroke(if (isSelected || isDropHovered) 1.5.dp else 1.dp, borderColor), modifier = Modifier.fillMaxWidth().onGloballyPositioned { onBoundsChanged(it.boundsInRoot()) }.adaptiveItemPointer { pointerType = it }.pointerInput(Unit) { awaitPointerEventScope { while (true) { val event = awaitPointerEvent(); if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) { event.changes.forEach { it.consume() }; onContextTrigger(); menuExpanded = true } } } }.combinedClickable(onClick = { if (pointerType == PointerType.Mouse) onSelect() else if (isSelectionMode) onToggleSelect() else onOpen() }, onDoubleClick = onOpen, onLongClick = { onContextTrigger(); menuExpanded = true })) {
         Row(modifier = Modifier.padding(start = 12.dp, top = vPad, bottom = vPad, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (showCheckbox) {
-                Checkbox(checked = isSelected, onCheckedChange = { onToggleSelect() }, modifier = Modifier.size(24.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-            }
             FileIconOrThumb(file, iconSz); Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3046,15 +3007,11 @@ fun FileItemRow(file: File, label: String, compactView: Boolean, isContentMode: 
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun FileItemGrid(file: File, label: String, iconSizeDp: Int, isTile: Boolean, isSelected: Boolean, isSelectionMode: Boolean, showCheckbox: Boolean, isDropHovered: Boolean, isPinned: Boolean, isFavorite: Boolean, cardBg: Color, borderColor: Color, onBoundsChanged: (Rect) -> Unit, onSelect: () -> Unit, onToggleSelect: () -> Unit, onOpen: () -> Unit, onEditText: () -> Unit, onToggleFavorite: () -> Unit, onContextTrigger: () -> Unit, onTogglePin: () -> Unit, onExtract: () -> Unit, onCompress: () -> Unit, onProperties: () -> Unit, onRename: () -> Unit, onCopy: () -> Unit, onMove: () -> Unit, onDelete: () -> Unit) {
+fun FileItemGrid(file: File, label: String, iconSizeDp: Int, isTile: Boolean, isSelected: Boolean, isSelectionMode: Boolean, isDropHovered: Boolean, isPinned: Boolean, isFavorite: Boolean, cardBg: Color, borderColor: Color, onBoundsChanged: (Rect) -> Unit, onSelect: () -> Unit, onToggleSelect: () -> Unit, onOpen: () -> Unit, onEditText: () -> Unit, onToggleFavorite: () -> Unit, onContextTrigger: () -> Unit, onTogglePin: () -> Unit, onExtract: () -> Unit, onCompress: () -> Unit, onProperties: () -> Unit, onRename: () -> Unit, onCopy: () -> Unit, onMove: () -> Unit, onDelete: () -> Unit) {
     var menuExpanded by remember { mutableStateOf(false) }; var pointerType by remember { mutableStateOf(PointerType.Touch) }
-    Surface(color = if (isDropHovered) Color(0xFF0067C0).copy(alpha = 0.16f) else cardBg, shape = RoundedCornerShape(8.dp), border = BorderStroke(if (isSelected || isDropHovered) 1.5.dp else 1.dp, borderColor), modifier = Modifier.onGloballyPositioned { onBoundsChanged(it.boundsInRoot()) }.adaptiveItemPointer { pointerType = it }.pointerInput(Unit) { awaitPointerEventScope { while (true) { val event = awaitPointerEvent(PointerEventPass.Initial); if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) { event.changes.forEach { it.consume() }; onContextTrigger(); menuExpanded = true } } } }.combinedClickable(onClick = { if (pointerType == PointerType.Mouse) onSelect() else if (isSelectionMode) onToggleSelect() else onOpen() }, onDoubleClick = onOpen, onLongClick = { onContextTrigger(); menuExpanded = true })) {
+    Surface(color = if (isDropHovered) Color(0xFF0067C0).copy(alpha = 0.16f) else cardBg, shape = RoundedCornerShape(8.dp), border = BorderStroke(if (isSelected || isDropHovered) 1.5.dp else 1.dp, borderColor), modifier = Modifier.onGloballyPositioned { onBoundsChanged(it.boundsInRoot()) }.adaptiveItemPointer { pointerType = it }.pointerInput(Unit) { awaitPointerEventScope { while (true) { val event = awaitPointerEvent(); if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) { event.changes.forEach { it.consume() }; onContextTrigger(); menuExpanded = true } } } }.combinedClickable(onClick = { if (pointerType == PointerType.Mouse) onSelect() else if (isSelectionMode) onToggleSelect() else onOpen() }, onDoubleClick = onOpen, onLongClick = { onContextTrigger(); menuExpanded = true })) {
         if (isTile) {
             Row(modifier = Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (showCheckbox) {
-                    Checkbox(checked = isSelected, onCheckedChange = { onToggleSelect() }, modifier = Modifier.size(22.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                }
                 FileIconOrThumb(file, iconSizeDp)
                 Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -3069,9 +3026,7 @@ fun FileItemGrid(file: File, label: String, iconSizeDp: Int, isTile: Boolean, is
         } else {
             Column(modifier = Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(modifier = Modifier.fillMaxWidth()) {
-                    if (showCheckbox) {
-                        Checkbox(checked = isSelected, onCheckedChange = { onToggleSelect() }, modifier = Modifier.size(20.dp).align(Alignment.TopStart))
-                    } else if (isFavorite) {
+                    if (isFavorite) {
                         Icon(Icons.Rounded.Star, contentDescription = "Favorite", tint = Color(0xFFFFB300), modifier = Modifier.size(15.dp).align(Alignment.TopStart))
                     }
                     Box(modifier = Modifier.align(Alignment.Center)) { FileIconOrThumb(file, iconSizeDp) }
@@ -3137,7 +3092,7 @@ suspend fun analyzeStorage(rootDir: File, recycleBinDir: File): StorageAnalysisR
     var vid = 0L; var img = 0L; var aud = 0L; var doc = 0L; var apk = 0L; var arc = 0L; var other = 0L
     val large = mutableListOf<File>()
     try {
-        rootDir.walkTopDown().onEnter { d -> d.absolutePath != recycleBinDir.absolutePath }.forEach { f ->
+        rootDir.walkTopDown().onEnter { d -> d.absolutePath != recycleBinDir.absolutePath && !d.name.startsWith(".") }.forEach { f ->
             if (f.isFile) {
                 val len = f.length(); if (len >= 50L * 1024L * 1024L) large.add(f)
                 when { isVideoFile(f) -> vid += len; isImageFile(f) -> img += len; isAudioFile(f) -> aud += len; isArchiveFile(f) -> arc += len; f.extension.equals("apk", true) -> apk += len; isTextFile(f) || f.extension.lowercase() in setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx") -> doc += len; else -> other += len }
@@ -3150,7 +3105,7 @@ suspend fun analyzeStorage(rootDir: File, recycleBinDir: File): StorageAnalysisR
 suspend fun findDuplicateFiles(rootDir: File, recycleBinDir: File): List<DuplicateGroup> = withContext(Dispatchers.IO) {
     val bySize = mutableMapOf<Long, MutableList<File>>()
     try {
-        rootDir.walkTopDown().onEnter { d -> d.absolutePath != recycleBinDir.absolutePath }.forEach { f ->
+        rootDir.walkTopDown().onEnter { d -> d.absolutePath != recycleBinDir.absolutePath && !d.name.startsWith(".") }.forEach { f ->
             if (f.isFile && f.length() in 1024L..(100L * 1024L * 1024L)) bySize.getOrPut(f.length()) { mutableListOf() }.add(f)
         }
     } catch (_: Exception) {}
@@ -3221,8 +3176,7 @@ suspend fun listArchiveEntries(archiveFile: File, password: String? = null): Pai
         }
     } catch (e: Exception) {
         val msg = e.message?.lowercase() ?: ""
-        val needsPwd = msg.contains("password") || msg.contains("encrypted") || (ext == "7z" && msg.contains("cipher"))
-        return@withContext emptyList<ArchiveEntryItem>() to needsPwd
+        return@withContext emptyList<ArchiveEntryItem>() to (msg.contains("password") || msg.contains("encrypted") || ext == "7z" || ext == "zip")
     }
     result.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() })) to false
 }

@@ -56,6 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -388,6 +389,16 @@ fun saveTrashEntries(context: Context, entries: List<TrashEntry>) {
 class MainActivity : ComponentActivity() {
     private val incomingUriState = mutableStateOf<Uri?>(null)
 
+    // Handler shortcut keyboard yang dipasang oleh TabletFilesApp.
+    // Dipanggil dari dispatchKeyEvent supaya shortcut tetap jalan walau fokus Compose hilang
+    // (mis. setelah klik file / area kosong yang memanggil focusManager.clearFocus()).
+    var shortcutHandler: ((androidx.compose.ui.input.key.KeyEvent) -> Boolean)? = null
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        val handled = shortcutHandler?.invoke(androidx.compose.ui.input.key.KeyEvent(event)) == true
+        return handled || super.dispatchKeyEvent(event)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -577,6 +588,7 @@ fun TabletFilesApp(
     var lastClickedFile by remember { mutableStateOf<File?>(null) }
     var isCtrlDown by remember { mutableStateOf(false) }
     var isShiftDown by remember { mutableStateOf(false) }
+    var textInputFocused by remember { mutableStateOf(false) }
     val itemBounds = remember { mutableStateMapOf<File, Rect>() }
     val dropTargetBounds = remember { mutableStateMapOf<File, Rect>() }
     var isDraggingBox by remember { mutableStateOf(false) }
@@ -1275,31 +1287,45 @@ fun TabletFilesApp(
         }
     }
 
+    // Shortcut keyboard (Ctrl+C/X/V/A/Z/F/T/W, Delete, F2, F5, Esc, Alt+Panah).
+    val onShortcutKey: (KeyEvent) -> Boolean = shortcut@{ keyEvent ->
+        isCtrlDown = keyEvent.isCtrlPressed; isShiftDown = keyEvent.isShiftPressed
+        if (keyEvent.type != KeyEventType.KeyDown) return@shortcut false
+        // Abaikan auto-repeat supaya menahan Ctrl+V tidak menempel berkali-kali
+        if (keyEvent.nativeKeyEvent.repeatCount > 0) return@shortcut false
+        val ctrl = keyEvent.isCtrlPressed; val alt = keyEvent.isAltPressed
+        // Saat mengetik di kolom pencarian, Ctrl+C/X/V/A/Z, Delete & F2 harus mengedit teks, bukan file
+        val editing = textInputFocused
+        val inFolder = !activeTab.isHome && !activeTab.isRecycleBin
+        val clip = clipboard
+        when {
+            ctrl && keyEvent.key == Key.Z && !editing -> { performUndo(); true }
+            ctrl && keyEvent.key == Key.F && inFolder -> { showSearchBarCompact = true; try { searchFocusRequester.requestFocus() } catch (_: Exception) {}; true }
+            ctrl && keyEvent.key == Key.A && inFolder && !editing -> { selectedFiles = displayedFiles.toSet(); true }
+            ctrl && keyEvent.key == Key.C && selectedFiles.isNotEmpty() && !editing -> { clipboard = FileClipboard(selectedFiles.toList(), ClipboardAction.COPY); Toast.makeText(context, "${selectedFiles.size} item disalin", Toast.LENGTH_SHORT).show(); true }
+            ctrl && keyEvent.key == Key.X && selectedFiles.isNotEmpty() && !editing -> { clipboard = FileClipboard(selectedFiles.toList(), ClipboardAction.MOVE); Toast.makeText(context, "${selectedFiles.size} item dipotong", Toast.LENGTH_SHORT).show(); true }
+            ctrl && keyEvent.key == Key.V && clip != null && inFolder && !editing -> { executePasteWithConflict(clip); true }
+            ctrl && keyEvent.key == Key.T -> { openNewTab(); true }
+            ctrl && keyEvent.key == Key.W && tabs.size > 1 -> { closeActiveTab(); true }
+            keyEvent.key == Key.Delete && selectedFiles.isNotEmpty() && inFolder && !editing -> { filesToDelete = selectedFiles.toList(); true }
+            keyEvent.key == Key.F2 && selectedFiles.size == 1 && inFolder && !editing -> { val f = selectedFiles.first(); fileToRename = f; renameText = f.name; true }
+            keyEvent.key == Key.F5 -> { refreshTrigger++; true }
+            keyEvent.key == Key.Escape && (selectedFiles.isNotEmpty() || editing) -> { selectedFiles = emptySet(); focusManager.clearFocus(); true }
+            alt && keyEvent.key == Key.DirectionLeft -> { goBack(); true }
+            alt && keyEvent.key == Key.DirectionRight -> { goForward(); true }
+            alt && keyEvent.key == Key.DirectionUp -> { goUp(); true }
+            else -> false
+        }
+    }
+    val latestShortcutHandler by rememberUpdatedState(onShortcutKey)
+    DisposableEffect(activity) {
+        val host = activity as? MainActivity
+        host?.shortcutHandler = { latestShortcutHandler(it) }
+        onDispose { host?.shortcutHandler = null }
+    }
+
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize().focusRequester(rootFocusRequester).focusable()
-            .onPreviewKeyEvent { keyEvent ->
-                isCtrlDown = keyEvent.isCtrlPressed; isShiftDown = keyEvent.isShiftPressed
-                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                val ctrl = keyEvent.isCtrlPressed; val alt = keyEvent.isAltPressed
-                when {
-                    ctrl && keyEvent.key == Key.Z -> { performUndo(); true }
-                    ctrl && keyEvent.key == Key.F && !activeTab.isHome && !activeTab.isRecycleBin -> { showSearchBarCompact = true; try { searchFocusRequester.requestFocus() } catch (_: Exception) {}; true }
-                    ctrl && keyEvent.key == Key.A && !activeTab.isHome && !activeTab.isRecycleBin -> { selectedFiles = displayedFiles.toSet(); true }
-                    ctrl && keyEvent.key == Key.C && selectedFiles.isNotEmpty() -> { clipboard = FileClipboard(selectedFiles.toList(), ClipboardAction.COPY); Toast.makeText(context, "${selectedFiles.size} item disalin", Toast.LENGTH_SHORT).show(); true }
-                    ctrl && keyEvent.key == Key.X && selectedFiles.isNotEmpty() -> { clipboard = FileClipboard(selectedFiles.toList(), ClipboardAction.MOVE); Toast.makeText(context, "${selectedFiles.size} item dipotong", Toast.LENGTH_SHORT).show(); true }
-                    ctrl && keyEvent.key == Key.V && clipboard != null && !activeTab.isHome && !activeTab.isRecycleBin -> { executePasteWithConflict(clipboard!!); true }
-                    ctrl && keyEvent.key == Key.T -> { openNewTab(); true }
-                    ctrl && keyEvent.key == Key.W && tabs.size > 1 -> { closeActiveTab(); true }
-                    keyEvent.key == Key.Delete && selectedFiles.isNotEmpty() && !activeTab.isHome && !activeTab.isRecycleBin -> { filesToDelete = selectedFiles.toList(); true }
-                    keyEvent.key == Key.F2 && selectedFiles.size == 1 && !activeTab.isHome && !activeTab.isRecycleBin -> { val f = selectedFiles.first(); fileToRename = f; renameText = f.name; true }
-                    keyEvent.key == Key.F5 -> { refreshTrigger++; true }
-                    keyEvent.key == Key.Escape && selectedFiles.isNotEmpty() -> { selectedFiles = emptySet(); focusManager.clearFocus(); true }
-                    alt && keyEvent.key == Key.DirectionLeft -> { goBack(); true }
-                    alt && keyEvent.key == Key.DirectionRight -> { goForward(); true }
-                    alt && keyEvent.key == Key.DirectionUp -> { goUp(); true }
-                    else -> false
-                }
-            }
     ) {
         val isCompact = maxWidth < 700.dp
 
@@ -1408,7 +1434,7 @@ fun TabletFilesApp(
                                                         fontSize = 12.sp
                                                     ),
                                                     cursorBrush = SolidColor(accentBlue),
-                                                    modifier = Modifier.fillMaxWidth().focusRequester(searchFocusRequester)
+                                                    modifier = Modifier.fillMaxWidth().focusRequester(searchFocusRequester).onFocusChanged { textInputFocused = it.isFocused }
                                                 )
                                             }
                                             if (searchQuery.isNotEmpty()) {
@@ -1532,7 +1558,7 @@ fun TabletFilesApp(
                                 singleLine = true,
                                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                                 shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp).focusRequester(searchFocusRequester)
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp).focusRequester(searchFocusRequester).onFocusChanged { textInputFocused = it.isFocused }
                             )
                         }
                     }
@@ -1974,7 +2000,7 @@ fun TabletFilesApp(
                                     if (clipboard != null) TextButton(onClick = { clipboard?.let { executePasteWithConflict(it, secondaryDir, ConflictChoice.KEEP_BOTH) } }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("Paste Here", fontSize = 11.sp) }
                                     IconButton(onClick = { splitViewEnabled = false }, modifier = Modifier.size(26.dp)) { Icon(Icons.Rounded.Close, contentDescription = "Close Split", modifier = Modifier.size(15.dp)) }
                                 }
-                                OutlinedTextField(value = secondarySearchQuery, onValueChange = { secondarySearchQuery = it }, placeholder = { Text("Search di Pane 2...", fontSize = 11.sp) }, singleLine = true, leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(15.dp)) }, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp))
+                                OutlinedTextField(value = secondarySearchQuery, onValueChange = { secondarySearchQuery = it }, placeholder = { Text("Search di Pane 2...", fontSize = 11.sp) }, singleLine = true, leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(15.dp)) }, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).onFocusChanged { textInputFocused = it.isFocused })
                                 HorizontalDivider(color = borderColor)
                                 LazyColumn(contentPadding = PaddingValues(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
                                     items(secondaryFiles, key = { it.absolutePath }) { file ->

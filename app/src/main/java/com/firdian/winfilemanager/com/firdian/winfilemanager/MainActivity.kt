@@ -3,6 +3,7 @@ package com.firdian.winfilemanager
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
@@ -67,6 +68,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -111,6 +113,7 @@ enum class SortOption(val label: String) {
 
 sealed class UndoAction {
     data class Rename(val oldFile: File, val newFile: File) : UndoAction()
+    data class BatchRename(val pairs: List<Pair<File, File>>) : UndoAction()
     data class Move(val moves: List<Pair<File, File>>) : UndoAction()
     data class DeleteToBin(val entries: List<TrashEntry>) : UndoAction()
 }
@@ -134,6 +137,12 @@ data class PinnedItem(
     val isDefault: Boolean = false
 )
 
+data class DriveItem(
+    val label: String,
+    val dir: File,
+    val isInternal: Boolean
+)
+
 data class TrashEntry(
     val id: String,
     val originalName: String,
@@ -155,6 +164,12 @@ data class FileStats(
     val folderCount: Int
 )
 
+data class ApkDetails(
+    val packageName: String,
+    val versionName: String,
+    val versionCode: Long
+)
+
 private const val PREFS_NAME = "win_file_manager_prefs"
 private const val KEY_CUSTOM_PINS = "custom_pinned_paths"
 private const val KEY_TRASH_ENTRIES = "recycle_bin_entries"
@@ -164,6 +179,23 @@ fun getRecycleBinDir(rootDir: File): File {
     val dir = File(rootDir, ".FinManagerRecycleBin")
     if (!dir.exists()) dir.mkdirs()
     return dir
+}
+
+fun getAvailableDrives(context: Context, internalRoot: File): List<DriveItem> {
+    val drives = mutableListOf(DriveItem("Internal Storage", internalRoot, true))
+    try {
+        val extDirs = context.getExternalFilesDirs(null)
+        extDirs.drop(1).forEachIndexed { idx, appDir ->
+            if (appDir != null) {
+                val rootPath = appDir.absolutePath.substringBefore("/Android/data")
+                val sdRoot = File(rootPath)
+                if (sdRoot.exists() && sdRoot.canRead()) {
+                    drives.add(DriveItem("External / OTG ${idx + 1}", sdRoot, false))
+                }
+            }
+        }
+    } catch (_: Exception) {}
+    return drives
 }
 
 fun loadStringListPref(context: Context, key: String): List<String> {
@@ -273,14 +305,18 @@ fun TabletFilesApp(
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val rootDir = remember { Environment.getExternalStorageDirectory() }
     val recycleBinDir = remember { getRecycleBinDir(rootDir) }
+    val availableDrives = remember { getAvailableDrives(context, rootDir) }
     val rootFocusRequester = remember { FocusRequester() }
     val searchFocusRequester = remember { FocusRequester() }
 
-    // Manajemen Multi-Tab
+    // Manajemen Multi-Tab & Dual Pane (Split View)
     var nextTabId by remember { mutableStateOf(2) }
     var tabs by remember { mutableStateOf(listOf(ExplorerTab(id = 1, isHome = true, isRecycleBin = false, dir = rootDir))) }
     var activeTabId by remember { mutableStateOf(1) }
     val activeTab = tabs.find { it.id == activeTabId } ?: tabs.first()
+
+    var splitViewEnabled by remember { mutableStateOf(false) }
+    var secondaryDir by remember { mutableStateOf(File(rootDir, "Download").takeIf { it.exists() } ?: rootDir) }
 
     var refreshTrigger by remember { mutableStateOf(0) }
     var viewMode by remember { mutableStateOf(ViewMode.LIST) }
@@ -291,8 +327,9 @@ fun TabletFilesApp(
     var showSearchBarCompact by remember { mutableStateOf(false) }
     var sortOption by remember { mutableStateOf(SortOption.NAME_ASC) }
 
-    // Progress overlay state + Cancel Job
+    // Progress overlay state + persentase nyata (0f..1f) + Cancel Job
     var busyMessage by remember { mutableStateOf<String?>(null) }
+    var busyProgress by remember { mutableStateOf<Float?>(null) }
     var activeJob by remember { mutableStateOf<Job?>(null) }
 
     // Undo Stack
@@ -311,19 +348,26 @@ fun TabletFilesApp(
     var showBatchRenameDialog by remember { mutableStateOf(false) }
     var batchRenamePrefix by remember { mutableStateOf("") }
 
-    // State Archive Viewer
+    // State Archive Viewer + Password Input
     var archiveToOpen by remember { mutableStateOf<File?>(null) }
+    var archivePassword by remember { mutableStateOf("") }
+    var showPasswordDialog by remember { mutableStateOf(false) }
     var archiveEntries by remember { mutableStateOf<List<ArchiveEntryItem>>(emptyList()) }
     var isLoadingArchive by remember { mutableStateOf(false) }
+    var archiveNeedsPassword by remember { mutableStateOf(false) }
 
-    LaunchedEffect(archiveToOpen) {
+    LaunchedEffect(archiveToOpen, archivePassword) {
         val file = archiveToOpen
         if (file != null) {
             isLoadingArchive = true
-            archiveEntries = listArchiveEntries(file)
+            val (entries, locked) = listArchiveEntries(file, archivePassword.ifBlank { null })
+            archiveEntries = entries
+            archiveNeedsPassword = locked
+            if (locked) showPasswordDialog = true
             isLoadingArchive = false
         } else {
             archiveEntries = emptyList()
+            archiveNeedsPassword = false
         }
     }
 
@@ -521,6 +565,17 @@ fun TabletFilesApp(
         itemBounds.clear()
     }
 
+    fun moveActiveTab(delta: Int) {
+        val idx = tabs.indexOfFirst { it.id == activeTab.id }
+        val targetIdx = idx + delta
+        if (idx >= 0 && targetIdx in tabs.indices) {
+            val mutable = tabs.toMutableList()
+            val item = mutable.removeAt(idx)
+            mutable.add(targetIdx, item)
+            tabs = mutable
+        }
+    }
+
     fun handleMouseSelection(file: File, displayedList: List<File>) {
         when {
             isShiftDown && lastClickedFile != null -> {
@@ -558,6 +613,14 @@ fun TabletFilesApp(
                     refreshTrigger++
                 }
             }
+            is UndoAction.BatchRename -> {
+                var ok = 0
+                action.pairs.reversed().forEach { (oldFile, newFile) ->
+                    if (newFile.exists() && newFile.renameTo(oldFile)) ok++
+                }
+                Toast.makeText(context, "Undo batch rename: $ok item dikembalikan", Toast.LENGTH_SHORT).show()
+                refreshTrigger++
+            }
             is UndoAction.Move -> {
                 var ok = 0
                 action.moves.forEach { (orig, moved) ->
@@ -586,32 +649,38 @@ fun TabletFilesApp(
         }
     }
 
-    fun executePasteWithConflict(clip: FileClipboard, conflictChoice: ConflictChoice? = null) {
-        if (activeTab.isHome || activeTab.isRecycleBin) return
-        val hasConflict = conflictChoice == null && clip.files.any { File(activeTab.dir, it.name).exists() && it.parentFile?.absolutePath != activeTab.dir.absolutePath }
-        if (hasConflict) {
-            pendingPasteConflict = clip to clip.files.count { File(activeTab.dir, it.name).exists() }
+    fun executePasteWithConflict(clip: FileClipboard, targetDir: File = activeTab.dir, conflictChoice: ConflictChoice? = null) {
+        if (targetDir.absolutePath == recycleBinDir.absolutePath) return
+        val hasConflict = conflictChoice == null && clip.files.any { File(targetDir, it.name).exists() && it.parentFile?.absolutePath != targetDir.absolutePath }
+        if (hasConflict && targetDir.absolutePath == activeTab.dir.absolutePath) {
+            pendingPasteConflict = clip to clip.files.count { File(targetDir, it.name).exists() }
             return
         }
         val mode = conflictChoice ?: ConflictChoice.KEEP_BOTH
         activeJob = scope.launch {
-            busyMessage = "${if (clip.action == ClipboardAction.COPY) "Menyalin" else "Memindahkan"} ${clip.files.size} item..."
+            val total = clip.files.size.coerceAtLeast(1)
+            busyProgress = 0f
+            busyMessage = "${if (clip.action == ClipboardAction.COPY) "Menyalin" else "Memindahkan"} $total item..."
             val movedPairs = mutableListOf<Pair<File, File>>()
             val successCount = withContext(Dispatchers.IO) {
                 var count = 0
-                clip.files.forEach { src ->
-                    var target = File(activeTab.dir, src.name)
+                clip.files.forEachIndexed { idx, src ->
+                    withContext(Dispatchers.Main) {
+                        busyMessage = "${if (clip.action == ClipboardAction.COPY) "Menyalin" else "Memindahkan"}: ${src.name}"
+                        busyProgress = idx.toFloat() / total.toFloat()
+                    }
+                    var target = File(targetDir, src.name)
                     if (target.exists()) {
                         when (mode) {
-                            ConflictChoice.SKIP -> return@forEach
+                            ConflictChoice.SKIP -> return@forEachIndexed
                             ConflictChoice.REPLACE -> {
-                                if (target.absolutePath == src.absolutePath) return@forEach
+                                if (target.absolutePath == src.absolutePath) return@forEachIndexed
                                 if (target.isDirectory) target.deleteRecursively() else target.delete()
                             }
                             ConflictChoice.KEEP_BOTH -> {
                                 val base = src.nameWithoutExtension
                                 val ext = if (src.extension.isNotEmpty() && !src.isDirectory) ".${src.extension}" else ""
-                                target = File(activeTab.dir, "${base}_copy_${System.currentTimeMillis() % 10000}$ext")
+                                target = File(targetDir, "${base}_copy_${System.currentTimeMillis() % 10000}$ext")
                             }
                         }
                     }
@@ -640,14 +709,16 @@ fun TabletFilesApp(
                 }
                 count
             }
+            busyProgress = 1f
             busyMessage = null
+            busyProgress = null
             activeJob = null
             if (movedPairs.isNotEmpty()) {
                 undoStack = (undoStack + UndoAction.Move(movedPairs)).takeLast(15)
             }
             Toast.makeText(
                 context,
-                if (successCount > 0) "$successCount item berhasil ditempel" else "Tidak ada item yang ditempel",
+                if (successCount > 0) "$successCount item berhasil ditempel ke ${targetDir.name}" else "Tidak ada item yang ditempel",
                 Toast.LENGTH_SHORT
             ).show()
             if (successCount > 0) {
@@ -661,13 +732,19 @@ fun TabletFilesApp(
     fun moveToRecycleBin(targets: List<File>) {
         if (!recycleBinDir.exists()) recycleBinDir.mkdirs()
         activeJob = scope.launch {
-            busyMessage = "Memindahkan ${targets.size} item ke Recycle Bin..."
+            val total = targets.size.coerceAtLeast(1)
+            busyProgress = 0f
+            busyMessage = "Memindahkan $total item ke Recycle Bin..."
             val newlyAdded = mutableListOf<TrashEntry>()
             val movedCount = withContext(Dispatchers.IO) {
                 val updated = trashEntries.toMutableList()
                 var count = 0
-                targets.forEach { src ->
-                    if (src.absolutePath == recycleBinDir.absolutePath) return@forEach
+                targets.forEachIndexed { idx, src ->
+                    if (src.absolutePath == recycleBinDir.absolutePath) return@forEachIndexed
+                    withContext(Dispatchers.Main) {
+                        busyMessage = "Menghapus: ${src.name}"
+                        busyProgress = idx.toFloat() / total.toFloat()
+                    }
                     val entryId = "${System.currentTimeMillis()}_${count}_${src.name.hashCode()}"
                     val dest = File(recycleBinDir, "${entryId}_${src.name}")
                     val ok = try {
@@ -707,6 +784,7 @@ fun TabletFilesApp(
                 count
             }
             busyMessage = null
+            busyProgress = null
             activeJob = null
             if (movedCount > 0) {
                 undoStack = (undoStack + UndoAction.DeleteToBin(newlyAdded)).takeLast(15)
@@ -722,6 +800,7 @@ fun TabletFilesApp(
     fun restoreFromRecycleBin(targets: List<TrashEntry>) {
         activeJob = scope.launch {
             busyMessage = "Memulihkan ${targets.size} item..."
+            busyProgress = null
             val restoredCount = withContext(Dispatchers.IO) {
                 val remaining = trashEntries.toMutableList()
                 var count = 0
@@ -798,6 +877,7 @@ fun TabletFilesApp(
     fun emptyRecycleBin() {
         activeJob = scope.launch {
             busyMessage = "Mengosongkan Recycle Bin..."
+            busyProgress = null
             withContext(Dispatchers.IO) {
                 trashEntries.forEach { entry ->
                     val f = File(entry.trashFilePath)
@@ -830,8 +910,6 @@ fun TabletFilesApp(
         try { rootFocusRequester.requestFocus() } catch (_: Exception) {}
     }
 
-    val storageInfo = remember(refreshTrigger) { getStorageSummary(rootDir) }
-
     val recentFiles = remember(refreshTrigger, showHiddenItems) {
         listOf(File(rootDir, "Download"), File(rootDir, "Documents"))
             .filter { it.exists() && it.isDirectory }
@@ -849,6 +927,17 @@ fun TabletFilesApp(
         if (activeTab.isHome || activeTab.isRecycleBin) emptyList()
         else {
             val raw = activeTab.dir.listFiles()?.toList()
+                ?.filter { it.absolutePath != recycleBinDir.absolutePath }
+                ?.filter { showHiddenItems || !it.name.startsWith(".") }
+                ?: emptyList()
+            sortFilesList(raw, sortOption)
+        }
+    }
+
+    val secondaryFiles = remember(secondaryDir, splitViewEnabled, refreshTrigger, sortOption, showHiddenItems) {
+        if (!splitViewEnabled) emptyList()
+        else {
+            val raw = secondaryDir.listFiles()?.toList()
                 ?.filter { it.absolutePath != recycleBinDir.absolutePath }
                 ?.filter { showHiddenItems || !it.name.startsWith(".") }
                 ?: emptyList()
@@ -1006,15 +1095,17 @@ fun TabletFilesApp(
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
                 modifier = Modifier.padding(start = 10.dp, bottom = 6.dp)
             )
-            SidebarRow(
-                label = "Internal Storage",
-                icon = Icons.Rounded.Storage,
-                iconTint = Color(0xFF455A64),
-                isSelected = !activeTab.isHome && !activeTab.isRecycleBin && activeTab.dir.absolutePath == rootDir.absolutePath,
-                showPin = false,
-                selectedBg = cardBg,
-                onClick = { navigateTo(false, rootDir, false); onItemSelected() }
-            )
+            availableDrives.forEach { drive ->
+                SidebarRow(
+                    label = drive.label,
+                    icon = if (drive.isInternal) Icons.Rounded.Storage else Icons.Rounded.Usb,
+                    iconTint = if (drive.isInternal) Color(0xFF455A64) else Color(0xFF00897B),
+                    isSelected = !activeTab.isHome && !activeTab.isRecycleBin && activeTab.dir.absolutePath == drive.dir.absolutePath,
+                    showPin = false,
+                    selectedBg = cardBg,
+                    onClick = { navigateTo(false, drive.dir, false); onItemSelected() }
+                )
+            }
 
             Spacer(modifier = Modifier.height(8.dp))
             SidebarRow(
@@ -1127,7 +1218,7 @@ fun TabletFilesApp(
                     .fillMaxSize()
                     .background(sidebarBg)
             ) {
-                // 1. TAB BAR
+                // 1. TAB BAR (+ Geser Urutan Tab)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1218,6 +1309,14 @@ fun TabletFilesApp(
                         }
                     }
 
+                    if (tabs.size > 1) {
+                        IconButton(onClick = { moveActiveTab(-1) }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Rounded.ChevronLeft, contentDescription = "Move Tab Left", modifier = Modifier.size(16.dp))
+                        }
+                        IconButton(onClick = { moveActiveTab(1) }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = "Move Tab Right", modifier = Modifier.size(16.dp))
+                        }
+                    }
                     IconButton(onClick = { openNewTab() }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Rounded.Add, contentDescription = "New Tab", modifier = Modifier.size(18.dp))
                     }
@@ -1230,7 +1329,7 @@ fun TabletFilesApp(
                     }
                 }
 
-                // 2. ADDRESS BAR (Back / Forward / Up / Breadcrumb) & TOOLBAR
+                // 2. ADDRESS BAR & TOOLBAR
                 Surface(
                     color = cardBg,
                     border = BorderStroke(1.dp, borderColor),
@@ -1275,7 +1374,7 @@ fun TabletFilesApp(
 
                             Spacer(modifier = Modifier.width(4.dp))
 
-                            // Clickable Breadcrumb Bar
+                            // Breadcrumb Bar
                             Surface(
                                 color = windowBg,
                                 shape = RoundedCornerShape(8.dp),
@@ -1298,11 +1397,11 @@ fun TabletFilesApp(
                                     } else if (!activeTab.isHome) {
                                         Text(" › ", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
                                         BreadcrumbChip(
-                                            text = "Internal Storage",
+                                            text = "Storage",
                                             onClick = { navigateTo(false, rootDir, false) }
                                         )
                                         val rel = activeTab.dir.absolutePath.removePrefix(rootDir.absolutePath).trim('/')
-                                        if (rel.isNotEmpty()) {
+                                        if (rel.isNotEmpty() && activeTab.dir.absolutePath.startsWith(rootDir.absolutePath)) {
                                             val parts = rel.split("/")
                                             var built = rootDir
                                             parts.forEach { part ->
@@ -1353,7 +1452,7 @@ fun TabletFilesApp(
                                             )
                                         },
                                         shape = RoundedCornerShape(8.dp),
-                                        modifier = Modifier.width(195.dp).height(48.dp).focusRequester(searchFocusRequester)
+                                        modifier = Modifier.width(180.dp).height(48.dp).focusRequester(searchFocusRequester)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                 } else {
@@ -1399,6 +1498,17 @@ fun TabletFilesApp(
                                     )
                                 }
                                 if (!isCompact) {
+                                    IconButton(
+                                        onClick = { splitViewEnabled = !splitViewEnabled },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Splitscreen,
+                                            contentDescription = "Split View",
+                                            tint = if (splitViewEnabled) accentBlue else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                     IconButton(
                                         onClick = { showPreviewPane = !showPreviewPane },
                                         modifier = Modifier.size(32.dp)
@@ -1581,6 +1691,28 @@ fun TabletFilesApp(
                                             onClick = { clipboard = FileClipboard(selectedFiles.toList(), ClipboardAction.MOVE) },
                                             contentPadding = PaddingValues(horizontal = 6.dp)
                                         ) { Text("Move", fontSize = 12.sp) }
+                                        if (splitViewEnabled) {
+                                            TextButton(
+                                                onClick = {
+                                                    executePasteWithConflict(
+                                                        FileClipboard(selectedFiles.toList(), ClipboardAction.COPY),
+                                                        targetDir = secondaryDir,
+                                                        conflictChoice = ConflictChoice.KEEP_BOTH
+                                                    )
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 6.dp)
+                                            ) { Text("Copy → Pane 2", fontSize = 12.sp) }
+                                            TextButton(
+                                                onClick = {
+                                                    executePasteWithConflict(
+                                                        FileClipboard(selectedFiles.toList(), ClipboardAction.MOVE),
+                                                        targetDir = secondaryDir,
+                                                        conflictChoice = ConflictChoice.KEEP_BOTH
+                                                    )
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 6.dp)
+                                            ) { Text("Move → Pane 2", fontSize = 12.sp) }
+                                        }
                                         if (selectedFiles.size > 1) {
                                             TextButton(
                                                 onClick = {
@@ -1702,42 +1834,52 @@ fun TabletFilesApp(
                                             modifier = Modifier.padding(bottom = 12.dp)
                                         )
 
-                                        val isDriveSelected = selectedFiles.any { it.absolutePath == rootDir.absolutePath }
-                                        var drivePointerType by remember { mutableStateOf(PointerType.Touch) }
-                                        @OptIn(ExperimentalFoundationApi::class)
-                                        Surface(
-                                            color = if (isDriveSelected) selectedBg else cardBg,
-                                            shape = RoundedCornerShape(8.dp),
-                                            border = BorderStroke(1.dp, if (isDriveSelected) accentBlue else borderColor),
-                                            modifier = Modifier
-                                                .then(if (isCompact) Modifier.fillMaxWidth() else Modifier.widthIn(min = 260.dp, max = 340.dp))
-                                                .adaptiveItemPointer { drivePointerType = it }
-                                                .combinedClickable(
-                                                    onClick = {
-                                                        if (drivePointerType == PointerType.Mouse) selectedFiles = setOf(rootDir)
-                                                        else navigateTo(false, rootDir, false)
-                                                    },
-                                                    onDoubleClick = { navigateTo(false, rootDir, false) }
-                                                )
-                                        ) {
-                                            Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                Icon(Icons.Rounded.Storage, contentDescription = null, tint = Color(0xFF455A64), modifier = Modifier.size(34.dp))
-                                                Spacer(modifier = Modifier.width(12.dp))
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(text = "Internal Storage", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                                    Spacer(modifier = Modifier.height(6.dp))
-                                                    LinearProgressIndicator(
-                                                        progress = { storageInfo.usedRatio },
-                                                        color = accentBlue,
-                                                        trackColor = borderColor,
-                                                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))
-                                                    )
-                                                    Spacer(modifier = Modifier.height(4.dp))
-                                                    Text(
-                                                        text = "${storageInfo.freeText} free of ${storageInfo.totalText}",
-                                                        fontSize = 11.sp,
-                                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                                                    )
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            items(availableDrives) { drive ->
+                                                val info = remember(drive, refreshTrigger) { getStorageSummary(drive.dir) }
+                                                val isDriveSelected = selectedFiles.any { it.absolutePath == drive.dir.absolutePath }
+                                                var drivePointerType by remember { mutableStateOf(PointerType.Touch) }
+                                                @OptIn(ExperimentalFoundationApi::class)
+                                                Surface(
+                                                    color = if (isDriveSelected) selectedBg else cardBg,
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    border = BorderStroke(1.dp, if (isDriveSelected) accentBlue else borderColor),
+                                                    modifier = Modifier
+                                                        .widthIn(min = 250.dp, max = 310.dp)
+                                                        .adaptiveItemPointer { drivePointerType = it }
+                                                        .combinedClickable(
+                                                            onClick = {
+                                                                if (drivePointerType == PointerType.Mouse) selectedFiles = setOf(drive.dir)
+                                                                else navigateTo(false, drive.dir, false)
+                                                            },
+                                                            onDoubleClick = { navigateTo(false, drive.dir, false) }
+                                                        )
+                                                ) {
+                                                    Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                        Icon(
+                                                            if (drive.isInternal) Icons.Rounded.Storage else Icons.Rounded.Usb,
+                                                            contentDescription = null,
+                                                            tint = if (drive.isInternal) Color(0xFF455A64) else Color(0xFF00897B),
+                                                            modifier = Modifier.size(34.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(12.dp))
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(text = drive.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                                            Spacer(modifier = Modifier.height(6.dp))
+                                                            LinearProgressIndicator(
+                                                                progress = { info.usedRatio },
+                                                                color = accentBlue,
+                                                                trackColor = borderColor,
+                                                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))
+                                                            )
+                                                            Spacer(modifier = Modifier.height(4.dp))
+                                                            Text(
+                                                                text = "${info.freeText} free of ${info.totalText}",
+                                                                fontSize = 11.sp,
+                                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -1773,11 +1915,11 @@ fun TabletFilesApp(
                                                                 if (recentPointerType == PointerType.Mouse) {
                                                                     selectedFiles = setOf(file)
                                                                 } else {
-                                                                    if (isArchiveFile(file)) archiveToOpen = file else openFile(context, file)
+                                                                    if (isArchiveFile(file)) { archivePassword = ""; archiveToOpen = file } else openFile(context, file)
                                                                 }
                                                             },
                                                             onDoubleClick = {
-                                                                if (isArchiveFile(file)) archiveToOpen = file else openFile(context, file)
+                                                                if (isArchiveFile(file)) { archivePassword = ""; archiveToOpen = file } else openFile(context, file)
                                                             }
                                                         )
                                                         .padding(horizontal = 8.dp, vertical = 8.dp),
@@ -1856,7 +1998,7 @@ fun TabletFilesApp(
                                                         onOpen = {
                                                             when {
                                                                 file.isDirectory -> navigateTo(false, file, false)
-                                                                isArchiveFile(file) -> archiveToOpen = file
+                                                                isArchiveFile(file) -> { archivePassword = ""; archiveToOpen = file }
                                                                 else -> openFile(context, file)
                                                             }
                                                         },
@@ -1865,12 +2007,13 @@ fun TabletFilesApp(
                                                         onExtract = {
                                                             activeJob = scope.launch {
                                                                 busyMessage = "Mengekstrak ${file.name}..."
-                                                                val ok = extractArchive(file, File(activeTab.dir, file.nameWithoutExtension))
+                                                                busyProgress = null
+                                                                val ok = extractArchive(file, File(activeTab.dir, file.nameWithoutExtension), archivePassword.ifBlank { null })
                                                                 busyMessage = null
                                                                 activeJob = null
                                                                 Toast.makeText(
                                                                     context,
-                                                                    if (ok) "Berhasil diekstrak ke folder ${file.nameWithoutExtension}" else "Gagal mengekstrak",
+                                                                    if (ok) "Berhasil diekstrak ke folder ${file.nameWithoutExtension}" else "Gagal mengekstrak (mungkin berpassword)",
                                                                     Toast.LENGTH_SHORT
                                                                 ).show()
                                                                 if (ok) refreshTrigger++
@@ -1958,7 +2101,7 @@ fun TabletFilesApp(
                                                             onOpen = {
                                                                 when {
                                                                     file.isDirectory -> navigateTo(false, file, false)
-                                                                    isArchiveFile(file) -> archiveToOpen = file
+                                                                    isArchiveFile(file) -> { archivePassword = ""; archiveToOpen = file }
                                                                     else -> openFile(context, file)
                                                                 }
                                                             },
@@ -1967,12 +2110,13 @@ fun TabletFilesApp(
                                                             onExtract = {
                                                                 activeJob = scope.launch {
                                                                     busyMessage = "Mengekstrak ${file.name}..."
-                                                                    val ok = extractArchive(file, File(activeTab.dir, file.nameWithoutExtension))
+                                                                    busyProgress = null
+                                                                    val ok = extractArchive(file, File(activeTab.dir, file.nameWithoutExtension), archivePassword.ifBlank { null })
                                                                     busyMessage = null
                                                                     activeJob = null
                                                                     Toast.makeText(
                                                                         context,
-                                                                        if (ok) "Berhasil diekstrak" else "Gagal mengekstrak",
+                                                                        if (ok) "Berhasil diekstrak" else "Gagal mengekstrak (mungkin berpassword)",
                                                                         Toast.LENGTH_SHORT
                                                                     ).show()
                                                                     if (ok) refreshTrigger++
@@ -2022,7 +2166,7 @@ fun TabletFilesApp(
                                                         onOpen = {
                                                             when {
                                                                 file.isDirectory -> navigateTo(false, file, false)
-                                                                isArchiveFile(file) -> archiveToOpen = file
+                                                                isArchiveFile(file) -> { archivePassword = ""; archiveToOpen = file }
                                                                 else -> openFile(context, file)
                                                             }
                                                         },
@@ -2031,12 +2175,13 @@ fun TabletFilesApp(
                                                         onExtract = {
                                                             activeJob = scope.launch {
                                                                 busyMessage = "Mengekstrak ${file.name}..."
-                                                                val ok = extractArchive(file, File(activeTab.dir, file.nameWithoutExtension))
+                                                                busyProgress = null
+                                                                val ok = extractArchive(file, File(activeTab.dir, file.nameWithoutExtension), archivePassword.ifBlank { null })
                                                                 busyMessage = null
                                                                 activeJob = null
                                                                 Toast.makeText(
                                                                     context,
-                                                                    if (ok) "Berhasil diekstrak ke folder ${file.nameWithoutExtension}" else "Gagal mengekstrak",
+                                                                    if (ok) "Berhasil diekstrak ke folder ${file.nameWithoutExtension}" else "Gagal mengekstrak (mungkin berpassword)",
                                                                     Toast.LENGTH_SHORT
                                                                 ).show()
                                                                 if (ok) refreshTrigger++
@@ -2185,6 +2330,84 @@ fun TabletFilesApp(
                         }
                     }
 
+                    // DUAL PANE / SPLIT VIEW PANEL KANAN
+                    if (!isCompact && splitViewEnabled && !activeTab.isHome && !activeTab.isRecycleBin) {
+                        Surface(
+                            color = windowBg,
+                            border = BorderStroke(1.dp, borderColor),
+                            modifier = Modifier.weight(0.9f).fillMaxHeight()
+                        ) {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(cardBg)
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    IconButton(
+                                        onClick = {
+                                            val parent = secondaryDir.parentFile
+                                            if (parent != null && parent.exists()) secondaryDir = parent
+                                        },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.ArrowUpward, contentDescription = "Up", modifier = Modifier.size(16.dp))
+                                    }
+                                    Text(
+                                        text = "Pane 2: ${secondaryDir.name.ifEmpty { secondaryDir.absolutePath }}",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
+                                    )
+                                    if (clipboard != null) {
+                                        TextButton(
+                                            onClick = {
+                                                clipboard?.let { executePasteWithConflict(it, targetDir = secondaryDir, conflictChoice = ConflictChoice.KEEP_BOTH) }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 6.dp)
+                                        ) { Text("Paste Here", fontSize = 11.sp) }
+                                    }
+                                    IconButton(onClick = { splitViewEnabled = false }, modifier = Modifier.size(26.dp)) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Close Split", modifier = Modifier.size(15.dp))
+                                    }
+                                }
+                                HorizontalDivider(color = borderColor)
+                                LazyColumn(
+                                    contentPadding = PaddingValues(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    items(secondaryFiles, key = { it.absolutePath }) { file ->
+                                        Surface(
+                                            color = cardBg,
+                                            shape = RoundedCornerShape(6.dp),
+                                            border = BorderStroke(1.dp, borderColor),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    if (file.isDirectory) secondaryDir = file
+                                                    else if (isArchiveFile(file)) { archivePassword = ""; archiveToOpen = file }
+                                                    else openFile(context, file)
+                                                }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                FileIconOrThumb(file = file, sizeDp = 22)
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(file.name, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // PREVIEW PANE (Khusus Tablet / Layar Lebar)
                     if (!isCompact && showPreviewPane && !activeTab.isHome && !activeTab.isRecycleBin) {
                         PreviewPane(
@@ -2211,6 +2434,36 @@ fun TabletFilesApp(
         }
     }
 
+    // Dialog Input Password Archive
+    if (showPasswordDialog && archiveToOpen != null) {
+        var tempPwd by remember { mutableStateOf(archivePassword) }
+        AlertDialog(
+            onDismissRequest = { showPasswordDialog = false },
+            title = { Text("Arsip Terkunci Password") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Masukkan password untuk membuka ${archiveToOpen?.name}:", fontSize = 12.sp)
+                    OutlinedTextField(
+                        value = tempPwd,
+                        onValueChange = { tempPwd = it },
+                        placeholder = { Text("Password") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    archivePassword = tempPwd
+                    showPasswordDialog = false
+                }) { Text("Buka") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPasswordDialog = false }) { Text("Batal") }
+            }
+        )
+    }
+
     // Dialog Konflik Nama File
     pendingPasteConflict?.let { (clip, count) ->
         AlertDialog(
@@ -2220,25 +2473,25 @@ fun TabletFilesApp(
             confirmButton = {
                 TextButton(onClick = {
                     pendingPasteConflict = null
-                    executePasteWithConflict(clip, ConflictChoice.REPLACE)
+                    executePasteWithConflict(clip, activeTab.dir, ConflictChoice.REPLACE)
                 }) { Text("Replace", color = Color(0xFFE53935)) }
             },
             dismissButton = {
                 Row {
                     TextButton(onClick = {
                         pendingPasteConflict = null
-                        executePasteWithConflict(clip, ConflictChoice.SKIP)
+                        executePasteWithConflict(clip, activeTab.dir, ConflictChoice.SKIP)
                     }) { Text("Skip") }
                     TextButton(onClick = {
                         pendingPasteConflict = null
-                        executePasteWithConflict(clip, ConflictChoice.KEEP_BOTH)
+                        executePasteWithConflict(clip, activeTab.dir, ConflictChoice.KEEP_BOTH)
                     }) { Text("Keep both") }
                 }
             }
         )
     }
 
-    // Dialog Batch Rename
+    // Dialog Batch Rename (+ Undo Stack!)
     if (showBatchRenameDialog) {
         AlertDialog(
             onDismissRequest = { showBatchRenameDialog = false },
@@ -2259,13 +2512,18 @@ fun TabletFilesApp(
                     val prefix = batchRenamePrefix.trim().ifEmpty { "File" }
                     val targets = selectedFiles.toList().sortedBy { it.name.lowercase() }
                     showBatchRenameDialog = false
-                    var okCount = 0
+                    val renamedPairs = mutableListOf<Pair<File, File>>()
                     targets.forEachIndexed { idx, file ->
                         val ext = if (!file.isDirectory && file.extension.isNotEmpty()) ".${file.extension}" else ""
                         val newFile = File(file.parentFile, "$prefix (${idx + 1})$ext")
-                        if (!newFile.exists() && file.renameTo(newFile)) okCount++
+                        if (!newFile.exists() && file.renameTo(newFile)) {
+                            renamedPairs.add(file to newFile)
+                        }
                     }
-                    Toast.makeText(context, "$okCount file berhasil di-rename", Toast.LENGTH_SHORT).show()
+                    if (renamedPairs.isNotEmpty()) {
+                        undoStack = (undoStack + UndoAction.BatchRename(renamedPairs)).takeLast(15)
+                    }
+                    Toast.makeText(context, "${renamedPairs.size} file berhasil di-rename (Ctrl+Z untuk Undo)", Toast.LENGTH_SHORT).show()
                     selectedFiles = emptySet()
                     refreshTrigger++
                 }) { Text("Rename All") }
@@ -2274,15 +2532,28 @@ fun TabletFilesApp(
         )
     }
 
-    // Dialog Progress Operasi File (dengan tombol Cancel)
+    // Dialog Progress Operasi File (dengan Persentase Nyata 0–100% + Cancel)
     busyMessage?.let { msg ->
+        val progressVal = busyProgress
         AlertDialog(
             onDismissRequest = {},
             title = { Text("Memproses...", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
             text = {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
-                    Text(msg, fontSize = 13.sp)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(msg, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (progressVal != null) {
+                        LinearProgressIndicator(
+                            progress = { progressVal.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))
+                        )
+                        Text(
+                            text = "${(progressVal * 100).toInt()}%",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
                 }
             },
             confirmButton = {
@@ -2290,6 +2561,7 @@ fun TabletFilesApp(
                     activeJob?.cancel()
                     activeJob = null
                     busyMessage = null
+                    busyProgress = null
                     Toast.makeText(context, "Operasi dibatalkan", Toast.LENGTH_SHORT).show()
                 }) {
                     Text("Cancel", color = Color(0xFFE53935))
@@ -2301,12 +2573,16 @@ fun TabletFilesApp(
     // Dialog Archive Viewer
     archiveToOpen?.let { archive ->
         AlertDialog(
-            onDismissRequest = { archiveToOpen = null },
+            onDismissRequest = { archiveToOpen = null; archivePassword = "" },
             title = {
                 Column {
                     Text(archive.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        text = if (isLoadingArchive) "Membaca isi arsip..." else "${archiveEntries.size} item ditemukan",
+                        text = when {
+                            isLoadingArchive -> "Membaca isi arsip..."
+                            archiveNeedsPassword -> "Memerlukan password"
+                            else -> "${archiveEntries.size} item ditemukan"
+                        },
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                     )
@@ -2318,8 +2594,19 @@ fun TabletFilesApp(
                         CircularProgressIndicator()
                     }
                 } else if (archiveEntries.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxWidth().height(100.dp), contentAlignment = Alignment.Center) {
-                        Text("Arsip kosong atau terkunci password / format RAR5.", fontSize = 12.sp)
+                    Column(
+                        modifier = Modifier.fillMaxWidth().height(110.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            if (archiveNeedsPassword) "Arsip terkunci password atau password salah." else "Arsip kosong atau format RAR5 belum didukung.",
+                            fontSize = 12.sp
+                        )
+                        if (archiveNeedsPassword) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            TextButton(onClick = { showPasswordDialog = true }) { Text("Masukkan Password") }
+                        }
                     }
                 } else {
                     LazyColumn(
@@ -2357,8 +2644,9 @@ fun TabletFilesApp(
                                             onClick = {
                                                 activeJob = scope.launch {
                                                     busyMessage = "Mengekstrak $shortName..."
+                                                    busyProgress = null
                                                     val destDir = archive.parentFile ?: activeTab.dir
-                                                    val ok = extractSingleEntry(archive, entry.name, destDir)
+                                                    val ok = extractSingleEntry(archive, entry.name, destDir, archivePassword.ifBlank { null })
                                                     busyMessage = null
                                                     activeJob = null
                                                     Toast.makeText(
@@ -2384,11 +2672,13 @@ fun TabletFilesApp(
                 if (archiveEntries.isNotEmpty()) {
                     TextButton(onClick = {
                         val targetArchive = archive
+                        val pwd = archivePassword.ifBlank { null }
                         archiveToOpen = null
                         activeJob = scope.launch {
                             busyMessage = "Mengekstrak semua isi ${targetArchive.name}..."
+                            busyProgress = null
                             val destDir = File(targetArchive.parentFile ?: activeTab.dir, targetArchive.nameWithoutExtension)
-                            val ok = extractArchive(targetArchive, destDir)
+                            val ok = extractArchive(targetArchive, destDir, pwd)
                             busyMessage = null
                             activeJob = null
                             Toast.makeText(
@@ -2408,7 +2698,7 @@ fun TabletFilesApp(
                         archiveToOpen = null
                         openFile(context, f)
                     }) { Text("Open with...") }
-                    TextButton(onClick = { archiveToOpen = null }) { Text("Tutup") }
+                    TextButton(onClick = { archiveToOpen = null; archivePassword = "" }) { Text("Tutup") }
                 }
             }
         )
@@ -2444,7 +2734,7 @@ fun TabletFilesApp(
         )
     }
 
-    // Dialog Compress to ZIP
+    // Dialog Compress to ZIP (+ Progress 0–100%)
     if (showCompressDialog) {
         AlertDialog(
             onDismissRequest = { showCompressDialog = false },
@@ -2465,8 +2755,15 @@ fun TabletFilesApp(
                     showCompressDialog = false
                     activeJob = scope.launch {
                         busyMessage = "Mengompres ke $finalName..."
-                        val ok = compressToZip(targets, File(activeTab.dir, finalName))
+                        busyProgress = 0f
+                        val ok = compressToZip(targets, File(activeTab.dir, finalName)) { pct, name ->
+                            scope.launch(Dispatchers.Main) {
+                                busyProgress = pct
+                                busyMessage = "Mengompres: $name"
+                            }
+                        }
                         busyMessage = null
+                        busyProgress = null
                         activeJob = null
                         Toast.makeText(
                             context,
@@ -2543,10 +2840,11 @@ fun TabletFilesApp(
         )
     }
 
-    // Dialog Properties + MD5/SHA-256 Checksum
+    // Dialog Properties + APK Info + MD5/SHA-256 Checksum
     if (showPropertiesDialog) {
         val target = propertiesTarget
         var stats by remember(target) { mutableStateOf<FileStats?>(null) }
+        var apkDetails by remember(target) { mutableStateOf<ApkDetails?>(null) }
         var md5Text by remember(target) { mutableStateOf<String?>(null) }
         var sha256Text by remember(target) { mutableStateOf<String?>(null) }
         var isHashing by remember(target) { mutableStateOf(false) }
@@ -2554,6 +2852,9 @@ fun TabletFilesApp(
         LaunchedEffect(target) {
             if (target != null) {
                 stats = calculateFileStats(target)
+                if (target.extension.equals("apk", ignoreCase = true)) {
+                    apkDetails = readApkDetails(context, target)
+                }
             }
         }
         val currentInfo = getStorageSummary(rootDir)
@@ -2569,6 +2870,16 @@ fun TabletFilesApp(
                         Text("Type: ${getFileTypeLabel(target)}", fontSize = 12.sp)
                         Text("Location: ${target.parent ?: rootDir.absolutePath}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
                         Text("Modified: ${formatDate(target.lastModified())}", fontSize = 12.sp)
+                        apkDetails?.let { apk ->
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                            Text("APK Info", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Package: ${apk.packageName}", fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                            Text("Version: ${apk.versionName} (${apk.versionCode})", fontSize = 11.sp)
+                            TextButton(
+                                onClick = { installApk(context, target) },
+                                contentPadding = PaddingValues(0.dp)
+                            ) { Text("Install APK", fontSize = 12.sp) }
+                        }
                         HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
                         val s = stats
                         if (s == null) {
@@ -3330,6 +3641,40 @@ fun isVideoFile(file: File): Boolean = file.isFile && file.extension.lowercase()
 fun isAudioFile(file: File): Boolean = file.isFile && file.extension.lowercase() in setOf("mp3", "wav", "m4a", "flac", "ogg")
 fun isTextFile(file: File): Boolean = file.isFile && file.extension.lowercase() in setOf("txt", "md", "json", "xml", "kt", "java", "html", "css", "js", "csv", "log", "ini", "gradle")
 
+fun readApkDetails(context: Context, apkFile: File): ApkDetails? {
+    return try {
+        val pm = context.packageManager
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageArchiveInfo(apkFile.absolutePath, 0)
+        } ?: return null
+        val verCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+        ApkDetails(
+            packageName = info.packageName ?: "-",
+            versionName = info.versionName ?: "-",
+            versionCode = verCode
+        )
+    } catch (_: Exception) {
+        null
+    }
+}
+
+fun installApk(context: Context, apkFile: File) {
+    try {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", apkFile)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    } catch (_: Exception) {
+        Toast.makeText(context, "Gagal membuka installer APK", Toast.LENGTH_SHORT).show()
+    }
+}
+
 suspend fun loadThumbnail(file: File, targetSize: Int): Bitmap? = withContext(Dispatchers.IO) {
     try {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -3392,7 +3737,7 @@ suspend fun calculateFileStats(target: File): FileStats = withContext(Dispatcher
     FileStats(size, files, folders)
 }
 
-suspend fun listArchiveEntries(archiveFile: File): List<ArchiveEntryItem> = withContext(Dispatchers.IO) {
+suspend fun listArchiveEntries(archiveFile: File, password: String? = null): Pair<List<ArchiveEntryItem>, Boolean> = withContext(Dispatchers.IO) {
     val result = mutableListOf<ArchiveEntryItem>()
     val ext = archiveFile.extension.lowercase()
     val nameLower = archiveFile.name.lowercase()
@@ -3409,7 +3754,9 @@ suspend fun listArchiveEntries(archiveFile: File): List<ArchiveEntryItem> = with
                 }
             }
             ext == "7z" -> {
-                SevenZFile.builder().setFile(archiveFile).get().use { sevenZ ->
+                val builder = SevenZFile.builder().setFile(archiveFile)
+                if (!password.isNullOrEmpty()) builder.setPassword(password.toCharArray())
+                builder.get().use { sevenZ ->
                     var entry = sevenZ.nextEntry
                     while (entry != null) {
                         result.add(ArchiveEntryItem(entry.name, entry.isDirectory, entry.size.coerceAtLeast(0L)))
@@ -3453,15 +3800,18 @@ suspend fun listArchiveEntries(archiveFile: File): List<ArchiveEntryItem> = with
             }
         }
     } catch (e: Exception) {
-        return@withContext emptyList()
+        val msg = e.message?.lowercase() ?: ""
+        val locked = msg.contains("password") || msg.contains("encrypted") || ext == "7z"
+        return@withContext emptyList<ArchiveEntryItem>() to locked
     }
-    result.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
+    result.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() })) to false
 }
 
 suspend fun extractSingleEntry(
     archiveFile: File,
     targetEntryName: String,
-    destDir: File
+    destDir: File,
+    password: String? = null
 ): Boolean = withContext(Dispatchers.IO) {
     try {
         if (!destDir.exists()) destDir.mkdirs()
@@ -3486,7 +3836,9 @@ suspend fun extractSingleEntry(
                 false
             }
             ext == "7z" -> {
-                SevenZFile.builder().setFile(archiveFile).get().use { sevenZ ->
+                val builder = SevenZFile.builder().setFile(archiveFile)
+                if (!password.isNullOrEmpty()) builder.setPassword(password.toCharArray())
+                builder.get().use { sevenZ ->
                     var entry = sevenZ.nextEntry
                     val buffer = ByteArray(8192)
                     while (entry != null) {
@@ -3557,7 +3909,7 @@ suspend fun extractSingleEntry(
     }
 }
 
-suspend fun extractArchive(archiveFile: File, destDir: File): Boolean = withContext(Dispatchers.IO) {
+suspend fun extractArchive(archiveFile: File, destDir: File, password: String? = null): Boolean = withContext(Dispatchers.IO) {
     try {
         if (!destDir.exists()) destDir.mkdirs()
         val ext = archiveFile.extension.lowercase()
@@ -3581,7 +3933,9 @@ suspend fun extractArchive(archiveFile: File, destDir: File): Boolean = withCont
                 true
             }
             ext == "7z" -> {
-                SevenZFile.builder().setFile(archiveFile).get().use { sevenZ ->
+                val builder = SevenZFile.builder().setFile(archiveFile)
+                if (!password.isNullOrEmpty()) builder.setPassword(password.toCharArray())
+                builder.get().use { sevenZ ->
                     var entry = sevenZ.nextEntry
                     val buffer = ByteArray(8192)
                     while (entry != null) {
@@ -3665,8 +4019,13 @@ suspend fun extractArchive(archiveFile: File, destDir: File): Boolean = withCont
     }
 }
 
-suspend fun compressToZip(files: List<File>, outputZip: File): Boolean = withContext(Dispatchers.IO) {
+suspend fun compressToZip(
+    files: List<File>,
+    outputZip: File,
+    onProgress: (Float, String) -> Unit = { _, _ -> }
+): Boolean = withContext(Dispatchers.IO) {
     try {
+        val total = files.size.coerceAtLeast(1)
         ZipOutputStream(FileOutputStream(outputZip)).use { zos ->
             fun addFile(file: File, baseName: String) {
                 if (file.isDirectory) {
@@ -3683,8 +4042,12 @@ suspend fun compressToZip(files: List<File>, outputZip: File): Boolean = withCon
                     zos.closeEntry()
                 }
             }
-            files.forEach { f -> addFile(f, f.name) }
+            files.forEachIndexed { idx, f ->
+                onProgress(idx.toFloat() / total.toFloat(), f.name)
+                addFile(f, f.name)
+            }
         }
+        onProgress(1f, outputZip.name)
         true
     } catch (e: Exception) {
         false

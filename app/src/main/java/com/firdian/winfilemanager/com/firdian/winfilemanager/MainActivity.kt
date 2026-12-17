@@ -61,6 +61,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.firdian.winfilemanager.ui.theme.WinFileManagerTheme
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.min
@@ -78,6 +80,7 @@ data class FileClipboard(val files: List<File>, val action: ClipboardAction)
 data class ExplorerTab(
     val id: Int,
     val isHome: Boolean = true,
+    val isRecycleBin: Boolean = false,
     val dir: File
 )
 
@@ -89,8 +92,24 @@ data class PinnedItem(
     val isDefault: Boolean = false
 )
 
+data class TrashEntry(
+    val id: String,
+    val originalName: String,
+    val originalPath: String,
+    val trashFilePath: String,
+    val isDirectory: Boolean,
+    val deletedAt: Long
+)
+
 private const val PREFS_NAME = "win_file_manager_prefs"
 private const val KEY_CUSTOM_PINS = "custom_pinned_paths"
+private const val KEY_TRASH_ENTRIES = "recycle_bin_entries"
+
+fun getRecycleBinDir(rootDir: File): File {
+    val dir = File(rootDir, ".FinManagerRecycleBin")
+    if (!dir.exists()) dir.mkdirs()
+    return dir
+}
 
 fun loadCustomPinnedPaths(context: Context): List<String> {
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -102,6 +121,51 @@ fun loadCustomPinnedPaths(context: Context): List<String> {
 fun saveCustomPinnedPaths(context: Context, paths: List<String>) {
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     prefs.edit().putString(KEY_CUSTOM_PINS, paths.distinct().joinToString("\n")).apply()
+}
+
+fun loadTrashEntries(context: Context): List<TrashEntry> {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val raw = prefs.getString(KEY_TRASH_ENTRIES, "[]") ?: "[]"
+    return try {
+        val arr = JSONArray(raw)
+        val list = mutableListOf<TrashEntry>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            val trashPath = obj.getString("trashFilePath")
+            if (File(trashPath).exists()) {
+                list.add(
+                    TrashEntry(
+                        id = obj.getString("id"),
+                        originalName = obj.getString("originalName"),
+                        originalPath = obj.getString("originalPath"),
+                        trashFilePath = trashPath,
+                        isDirectory = obj.optBoolean("isDirectory", false),
+                        deletedAt = obj.optLong("deletedAt", System.currentTimeMillis())
+                    )
+                )
+            }
+        }
+        list
+    } catch (e: Exception) {
+        emptyList()
+    }
+}
+
+fun saveTrashEntries(context: Context, entries: List<TrashEntry>) {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val arr = JSONArray()
+    entries.forEach { e ->
+        val obj = JSONObject().apply {
+            put("id", e.id)
+            put("originalName", e.originalName)
+            put("originalPath", e.originalPath)
+            put("trashFilePath", e.trashFilePath)
+            put("isDirectory", e.isDirectory)
+            put("deletedAt", e.deletedAt)
+        }
+        arr.put(obj)
+    }
+    prefs.edit().putString(KEY_TRASH_ENTRIES, arr.toString()).apply()
 }
 
 class MainActivity : ComponentActivity() {
@@ -153,10 +217,11 @@ fun TabletFilesApp(
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val rootDir = remember { Environment.getExternalStorageDirectory() }
+    val recycleBinDir = remember { getRecycleBinDir(rootDir) }
 
     // Manajemen Multi-Tab
     var nextTabId by remember { mutableStateOf(2) }
-    var tabs by remember { mutableStateOf(listOf(ExplorerTab(id = 1, isHome = true, dir = rootDir))) }
+    var tabs by remember { mutableStateOf(listOf(ExplorerTab(id = 1, isHome = true, isRecycleBin = false, dir = rootDir))) }
     var activeTabId by remember { mutableStateOf(1) }
     val activeTab = tabs.find { it.id == activeTabId } ?: tabs.first()
 
@@ -166,8 +231,9 @@ fun TabletFilesApp(
     var showSearchBarCompact by remember { mutableStateOf(false) }
     var sortOption by remember { mutableStateOf(SortOption.NAME_ASC) }
 
-    // State Custom Pinned Folders (disimpan permanen di SharedPreferences)
+    // State Custom Pinned Folders & Recycle Bin (SharedPreferences)
     var customPinnedPaths by remember { mutableStateOf(loadCustomPinnedPaths(context)) }
+    var trashEntries by remember { mutableStateOf(loadTrashEntries(context)) }
 
     // State Multi-Select & Kotak Blok (khusus Mouse)
     var selectedFiles by remember { mutableStateOf<Set<File>>(emptySet()) }
@@ -177,12 +243,13 @@ fun TabletFilesApp(
     var dragCurrentInRoot by remember { mutableStateOf(Offset.Zero) }
     var containerOffsetInRoot by remember { mutableStateOf(Offset.Zero) }
 
-    // State Menu Klik Kanan Area Kosong & Dialog Keluar
+    // State Menu Klik Kanan Area Kosong & Dialog
     var showBgMenu by remember { mutableStateOf(false) }
     var showSortSubmenu by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
+    var showEmptyBinDialog by remember { mutableStateOf(false) }
 
-    // State Clipboard & Dialog
+    // State Clipboard & Dialog File
     var clipboard by remember { mutableStateOf<FileClipboard?>(null) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
@@ -251,9 +318,135 @@ fun TabletFilesApp(
         }
     }
 
-    fun updateActiveTab(isHome: Boolean, dir: File) {
+    fun moveToRecycleBin(targets: List<File>) {
+        if (!recycleBinDir.exists()) recycleBinDir.mkdirs()
+        val updated = trashEntries.toMutableList()
+        var movedCount = 0
+        targets.forEach { src ->
+            if (src.absolutePath == recycleBinDir.absolutePath) return@forEach
+            val entryId = "${System.currentTimeMillis()}_${movedCount}_${src.name.hashCode()}"
+            val dest = File(recycleBinDir, "${entryId}_${src.name}")
+            val ok = try {
+                if (src.renameTo(dest)) true
+                else {
+                    if (src.isDirectory) {
+                        src.copyRecursively(dest, true)
+                        src.deleteRecursively()
+                    } else {
+                        src.copyTo(dest, true)
+                        src.delete()
+                    }
+                }
+            } catch (e: Exception) {
+                false
+            }
+            if (ok) {
+                updated.add(
+                    TrashEntry(
+                        id = entryId,
+                        originalName = src.name,
+                        originalPath = src.absolutePath,
+                        trashFilePath = dest.absolutePath,
+                        isDirectory = dest.isDirectory,
+                        deletedAt = System.currentTimeMillis()
+                    )
+                )
+                movedCount++
+            }
+        }
+        if (movedCount > 0) {
+            trashEntries = updated
+            saveTrashEntries(context, updated)
+            selectedFiles = emptySet()
+            refreshTrigger++
+            Toast.makeText(context, "$movedCount item dipindahkan ke Recycle Bin", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "Gagal memindahkan ke Recycle Bin", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun restoreFromRecycleBin(targets: List<TrashEntry>) {
+        val remaining = trashEntries.toMutableList()
+        var restoredCount = 0
+        targets.forEach { entry ->
+            val src = File(entry.trashFilePath)
+            var dest = File(entry.originalPath)
+            dest.parentFile?.mkdirs()
+            if (dest.exists()) {
+                val base = dest.nameWithoutExtension
+                val ext = if (dest.extension.isNotEmpty()) ".${dest.extension}" else ""
+                dest = File(dest.parentFile, "${base}_restored_${System.currentTimeMillis()}$ext")
+            }
+            val ok = try {
+                if (src.renameTo(dest)) true
+                else {
+                    if (src.isDirectory) {
+                        src.copyRecursively(dest, true)
+                        src.deleteRecursively()
+                    } else {
+                        src.copyTo(dest, true)
+                        src.delete()
+                    }
+                }
+            } catch (e: Exception) {
+                false
+            }
+            if (ok) {
+                remaining.removeAll { it.id == entry.id }
+                restoredCount++
+            }
+        }
+        if (restoredCount > 0) {
+            trashEntries = remaining
+            saveTrashEntries(context, remaining)
+            selectedFiles = emptySet()
+            refreshTrigger++
+            Toast.makeText(context, "$restoredCount item berhasil dipulihkan", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "Gagal memulihkan item", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun deletePermanentlyFromBin(targets: List<TrashEntry>) {
+        val remaining = trashEntries.toMutableList()
+        var deletedCount = 0
+        targets.forEach { entry ->
+            val f = File(entry.trashFilePath)
+            val ok = if (!f.exists()) true else if (f.isDirectory) f.deleteRecursively() else f.delete()
+            if (ok) {
+                remaining.removeAll { it.id == entry.id }
+                deletedCount++
+            }
+        }
+        trashEntries = remaining
+        saveTrashEntries(context, remaining)
+        selectedFiles = emptySet()
+        refreshTrigger++
+        Toast.makeText(
+            context,
+            if (deletedCount > 0) "$deletedCount item dihapus permanen" else "Gagal menghapus",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    fun emptyRecycleBin() {
+        val all = trashEntries.toList()
+        all.forEach { entry ->
+            val f = File(entry.trashFilePath)
+            if (f.exists()) {
+                if (f.isDirectory) f.deleteRecursively() else f.delete()
+            }
+        }
+        trashEntries = emptyList()
+        saveTrashEntries(context, emptyList())
+        selectedFiles = emptySet()
+        refreshTrigger++
+        Toast.makeText(context, "Recycle Bin berhasil dikosongkan", Toast.LENGTH_SHORT).show()
+    }
+
+    fun updateActiveTab(isHome: Boolean, dir: File, isRecycleBin: Boolean = false) {
         tabs = tabs.map {
-            if (it.id == activeTab.id) it.copy(isHome = isHome, dir = dir) else it
+            if (it.id == activeTab.id) it.copy(isHome = isHome, isRecycleBin = isRecycleBin, dir = dir) else it
         }
         searchQuery = ""
         showSearchBarCompact = false
@@ -269,6 +462,9 @@ fun TabletFilesApp(
             }
             selectedFiles.isNotEmpty() -> {
                 selectedFiles = emptySet()
+            }
+            activeTab.isRecycleBin -> {
+                updateActiveTab(isHome = true, dir = rootDir, isRecycleBin = false)
             }
             !activeTab.isHome -> {
                 val parent = activeTab.dir.parentFile
@@ -286,7 +482,7 @@ fun TabletFilesApp(
 
     fun pasteClipboard() {
         val clip = clipboard ?: return
-        if (activeTab.isHome) return
+        if (activeTab.isHome || activeTab.isRecycleBin) return
         var successCount = 0
         clip.files.forEach { src ->
             val target = File(activeTab.dir, src.name)
@@ -333,10 +529,12 @@ fun TabletFilesApp(
             .take(8)
     }
 
-    val folderFiles = remember(activeTab.dir, activeTab.isHome, refreshTrigger, sortOption) {
-        if (activeTab.isHome) emptyList()
+    val folderFiles = remember(activeTab.dir, activeTab.isHome, activeTab.isRecycleBin, refreshTrigger, sortOption) {
+        if (activeTab.isHome || activeTab.isRecycleBin) emptyList()
         else {
-            val raw = activeTab.dir.listFiles()?.toList() ?: emptyList()
+            val raw = activeTab.dir.listFiles()?.toList()
+                ?.filter { it.absolutePath != recycleBinDir.absolutePath }
+                ?: emptyList()
             when (sortOption) {
                 SortOption.NAME_ASC -> raw.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
                 SortOption.NAME_DESC -> raw.sortedWith(compareBy<File> { !it.isDirectory }.thenByDescending { it.name.lowercase() })
@@ -349,6 +547,12 @@ fun TabletFilesApp(
     val displayedFiles = remember(folderFiles, searchQuery) {
         if (searchQuery.isBlank()) folderFiles
         else folderFiles.filter { it.name.contains(searchQuery, ignoreCase = true) }
+    }
+
+    val displayedTrash = remember(trashEntries, searchQuery) {
+        val sorted = trashEntries.sortedByDescending { it.deletedAt }
+        if (searchQuery.isBlank()) sorted
+        else sorted.filter { it.originalName.contains(searchQuery, ignoreCase = true) }
     }
 
     @Composable
@@ -367,7 +571,7 @@ fun TabletFilesApp(
                 isSelected = activeTab.isHome,
                 showPin = false,
                 selectedBg = cardBg,
-                onClick = { updateActiveTab(true, rootDir); onItemSelected() }
+                onClick = { updateActiveTab(true, rootDir, false); onItemSelected() }
             )
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -380,7 +584,7 @@ fun TabletFilesApp(
             )
 
             pinnedItems.forEach { item ->
-                val isSelected = !activeTab.isHome && activeTab.dir.absolutePath == item.dir.absolutePath
+                val isSelected = !activeTab.isHome && !activeTab.isRecycleBin && activeTab.dir.absolutePath == item.dir.absolutePath
                 SidebarRow(
                     label = item.label,
                     icon = item.icon,
@@ -390,7 +594,7 @@ fun TabletFilesApp(
                     selectedBg = cardBg,
                     onClick = {
                         if (!item.dir.exists()) item.dir.mkdirs()
-                        updateActiveTab(false, item.dir)
+                        updateActiveTab(false, item.dir, false)
                         onItemSelected()
                     }
                 )
@@ -408,10 +612,21 @@ fun TabletFilesApp(
                 label = "Internal Storage",
                 icon = Icons.Rounded.Storage,
                 iconTint = Color(0xFF455A64),
-                isSelected = !activeTab.isHome && activeTab.dir.absolutePath == rootDir.absolutePath,
+                isSelected = !activeTab.isHome && !activeTab.isRecycleBin && activeTab.dir.absolutePath == rootDir.absolutePath,
                 showPin = false,
                 selectedBg = cardBg,
-                onClick = { updateActiveTab(false, rootDir); onItemSelected() }
+                onClick = { updateActiveTab(false, rootDir, false); onItemSelected() }
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+            SidebarRow(
+                label = if (trashEntries.isNotEmpty()) "Recycle Bin (${trashEntries.size})" else "Recycle Bin",
+                icon = Icons.Rounded.DeleteOutline,
+                iconTint = Color(0xFFE53935),
+                isSelected = activeTab.isRecycleBin,
+                showPin = false,
+                selectedBg = cardBg,
+                onClick = { updateActiveTab(false, recycleBinDir, true); onItemSelected() }
             )
 
             Spacer(modifier = Modifier.weight(1f))
@@ -458,7 +673,12 @@ fun TabletFilesApp(
                     ) {
                         items(tabs, key = { it.id }) { tab ->
                             val isSelected = tab.id == activeTab.id
-                            val tabTitle = if (tab.isHome) "Home" else if (tab.dir == rootDir) "Internal" else tab.dir.name
+                            val tabTitle = when {
+                                tab.isHome -> "Home"
+                                tab.isRecycleBin -> "Recycle Bin"
+                                tab.dir == rootDir -> "Internal"
+                                else -> tab.dir.name
+                            }
                             Surface(
                                 color = if (isSelected) cardBg else Color.Transparent,
                                 shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 6.dp, bottomEnd = 6.dp),
@@ -479,9 +699,17 @@ fun TabletFilesApp(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
-                                        imageVector = if (tab.isHome) Icons.Rounded.Home else Icons.Rounded.Folder,
+                                        imageVector = when {
+                                            tab.isHome -> Icons.Rounded.Home
+                                            tab.isRecycleBin -> Icons.Rounded.DeleteOutline
+                                            else -> Icons.Rounded.Folder
+                                        },
                                         contentDescription = null,
-                                        tint = if (tab.isHome) accentBlue else Color(0xFFFFCA28),
+                                        tint = when {
+                                            tab.isHome -> accentBlue
+                                            tab.isRecycleBin -> Color(0xFFE53935)
+                                            else -> Color(0xFFFFCA28)
+                                        },
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
@@ -516,7 +744,7 @@ fun TabletFilesApp(
 
                     IconButton(
                         onClick = {
-                            val newTab = ExplorerTab(id = nextTabId++, isHome = true, dir = rootDir)
+                            val newTab = ExplorerTab(id = nextTabId++, isHome = true, isRecycleBin = false, dir = rootDir)
                             tabs = tabs + newTab
                             activeTabId = newTab.id
                             selectedFiles = emptySet()
@@ -551,12 +779,14 @@ fun TabletFilesApp(
                         ) {
                             IconButton(
                                 onClick = {
-                                    if (!activeTab.isHome) {
+                                    if (activeTab.isRecycleBin) {
+                                        updateActiveTab(true, rootDir, false)
+                                    } else if (!activeTab.isHome) {
                                         val parent = activeTab.dir.parentFile
                                         if (parent != null && parent.absolutePath.startsWith(rootDir.absolutePath)) {
-                                            updateActiveTab(false, parent)
+                                            updateActiveTab(false, parent, false)
                                         } else {
-                                            updateActiveTab(true, rootDir)
+                                            updateActiveTab(true, rootDir, false)
                                         }
                                     }
                                 },
@@ -567,7 +797,7 @@ fun TabletFilesApp(
                             }
 
                             IconButton(
-                                onClick = { updateActiveTab(true, rootDir) },
+                                onClick = { updateActiveTab(true, rootDir, false) },
                                 modifier = Modifier.size(34.dp)
                             ) {
                                 Icon(Icons.Rounded.Home, contentDescription = "Home", modifier = Modifier.size(18.dp), tint = accentBlue)
@@ -597,17 +827,28 @@ fun TabletFilesApp(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
-                                        if (activeTab.isHome) Icons.Rounded.Home else Icons.Rounded.Folder,
+                                        when {
+                                            activeTab.isHome -> Icons.Rounded.Home
+                                            activeTab.isRecycleBin -> Icons.Rounded.DeleteOutline
+                                            else -> Icons.Rounded.Folder
+                                        },
                                         contentDescription = null,
-                                        tint = if (activeTab.isHome) accentBlue else Color(0xFFFFCA28),
+                                        tint = when {
+                                            activeTab.isHome -> accentBlue
+                                            activeTab.isRecycleBin -> Color(0xFFE53935)
+                                            else -> Color(0xFFFFCA28)
+                                        },
                                         modifier = Modifier.size(15.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    val pathText = if (activeTab.isHome) "Home"
-                                    else if (isCompact) activeTab.dir.name.ifEmpty { "Internal Storage" }
-                                    else "Home > Internal Storage" + activeTab.dir.absolutePath
-                                        .removePrefix(rootDir.absolutePath)
-                                        .replace("/", " > ")
+                                    val pathText = when {
+                                        activeTab.isHome -> "Home"
+                                        activeTab.isRecycleBin -> "Home > Recycle Bin"
+                                        isCompact -> activeTab.dir.name.ifEmpty { "Internal Storage" }
+                                        else -> "Home > Internal Storage" + activeTab.dir.absolutePath
+                                            .removePrefix(rootDir.absolutePath)
+                                            .replace("/", " > ")
+                                    }
                                     Text(
                                         text = pathText,
                                         fontSize = 12.sp,
@@ -620,7 +861,18 @@ fun TabletFilesApp(
 
                             Spacer(modifier = Modifier.width(4.dp))
 
-                            if (!activeTab.isHome) {
+                            if (activeTab.isRecycleBin) {
+                                if (trashEntries.isNotEmpty()) {
+                                    TextButton(
+                                        onClick = { showEmptyBinDialog = true },
+                                        contentPadding = PaddingValues(horizontal = 8.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = Color(0xFFE53935), modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Empty", fontSize = 12.sp, color = Color(0xFFE53935))
+                                    }
+                                }
+                            } else if (!activeTab.isHome) {
                                 if (!isCompact) {
                                     OutlinedTextField(
                                         value = searchQuery,
@@ -660,7 +912,7 @@ fun TabletFilesApp(
                             }
                         }
 
-                        if (isCompact && !activeTab.isHome && showSearchBarCompact) {
+                        if (isCompact && !activeTab.isHome && !activeTab.isRecycleBin && showSearchBarCompact) {
                             OutlinedTextField(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it },
@@ -699,8 +951,8 @@ fun TabletFilesApp(
                             .onGloballyPositioned { coords ->
                                 containerOffsetInRoot = coords.boundsInRoot().topLeft
                             }
-                            .pointerInput(activeTab.isHome, displayedFiles) {
-                                if (!activeTab.isHome) {
+                            .pointerInput(activeTab.isHome, activeTab.isRecycleBin, displayedFiles) {
+                                if (!activeTab.isHome && !activeTab.isRecycleBin) {
                                     awaitEachGesture {
                                         val down = awaitFirstDown(
                                             requireUnconsumed = false,
@@ -755,7 +1007,7 @@ fun TabletFilesApp(
                             border = if (isCompact) null else BorderStroke(1.dp, borderColor),
                             modifier = Modifier
                                 .fillMaxSize()
-                                .pointerInput(activeTab.isHome) {
+                                .pointerInput(activeTab.isHome, activeTab.isRecycleBin) {
                                     awaitPointerEventScope {
                                         while (true) {
                                             val event = awaitPointerEvent()
@@ -766,7 +1018,6 @@ fun TabletFilesApp(
                                         }
                                     }
                                 }
-                                // Tanpa animasi ripple gelap saat area kosong disentuh / di-scroll
                                 .clickable(
                                     interactionSource = bgInteractionSource,
                                     indication = null
@@ -775,34 +1026,36 @@ fun TabletFilesApp(
                             Column(modifier = Modifier.fillMaxSize()) {
                                 // Clipboard Bar
                                 clipboard?.let { clip ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(accentBlue.copy(alpha = 0.12f))
-                                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        val label = if (clip.files.size == 1) clip.files.first().name else "${clip.files.size} items"
-                                        Text(
-                                            text = "${if (clip.action == ClipboardAction.COPY) "Copy" else "Move"}: $label",
-                                            fontSize = 12.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        TextButton(onClick = { clipboard = null }) { Text("Cancel", fontSize = 12.sp) }
-                                        Button(
-                                            enabled = !activeTab.isHome,
-                                            onClick = { pasteClipboard() },
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                                        ) { Text("Paste", fontSize = 12.sp) }
+                                    if (!activeTab.isRecycleBin) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(accentBlue.copy(alpha = 0.12f))
+                                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            val label = if (clip.files.size == 1) clip.files.first().name else "${clip.files.size} items"
+                                            Text(
+                                                text = "${if (clip.action == ClipboardAction.COPY) "Copy" else "Move"}: $label",
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            TextButton(onClick = { clipboard = null }) { Text("Cancel", fontSize = 12.sp) }
+                                            Button(
+                                                enabled = !activeTab.isHome,
+                                                onClick = { pasteClipboard() },
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                            ) { Text("Paste", fontSize = 12.sp) }
+                                        }
                                     }
                                 }
 
                                 // Action Bar Massal
-                                if (!activeTab.isHome && selectedFiles.isNotEmpty()) {
+                                if (!activeTab.isHome && !activeTab.isRecycleBin && selectedFiles.isNotEmpty()) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -874,7 +1127,7 @@ fun TabletFilesApp(
                                                             onSelect = { selectedFiles = setOf(item.dir) },
                                                             onOpen = {
                                                                 if (!item.dir.exists()) item.dir.mkdirs()
-                                                                updateActiveTab(false, item.dir)
+                                                                updateActiveTab(false, item.dir, false)
                                                             },
                                                             onUnpin = if (!item.isDefault) { { togglePinFolder(item.dir) } } else null
                                                         )
@@ -916,10 +1169,10 @@ fun TabletFilesApp(
                                                         if (drivePointerType == PointerType.Mouse) {
                                                             selectedFiles = setOf(rootDir)
                                                         } else {
-                                                            updateActiveTab(false, rootDir)
+                                                            updateActiveTab(false, rootDir, false)
                                                         }
                                                     },
-                                                    onDoubleClick = { updateActiveTab(false, rootDir) }
+                                                    onDoubleClick = { updateActiveTab(false, rootDir, false) }
                                                 )
                                         ) {
                                             Row(
@@ -1023,6 +1276,46 @@ fun TabletFilesApp(
                                             }
                                         }
                                     }
+                                } else if (activeTab.isRecycleBin) {
+                                    // ===== HALAMAN RECYCLE BIN =====
+                                    if (displayedTrash.isEmpty()) {
+                                        Box(
+                                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Icon(
+                                                    Icons.Rounded.DeleteOutline,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f),
+                                                    modifier = Modifier.size(64.dp)
+                                                )
+                                                Spacer(modifier = Modifier.height(10.dp))
+                                                Text(
+                                                    text = "Recycle Bin kosong",
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        LazyColumn(
+                                            contentPadding = PaddingValues(if (isCompact) 12.dp else 16.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            items(displayedTrash, key = { it.id }) { entry ->
+                                                TrashItemRow(
+                                                    entry = entry,
+                                                    cardBg = cardBg,
+                                                    borderColor = borderColor,
+                                                    onRestore = { restoreFromRecycleBin(listOf(entry)) },
+                                                    onDeleteForever = { deletePermanentlyFromBin(listOf(entry)) }
+                                                )
+                                            }
+                                        }
+                                    }
                                 } else {
                                     // ===== HALAMAN ISI FOLDER =====
                                     if (isGridView) {
@@ -1044,7 +1337,7 @@ fun TabletFilesApp(
                                                     onBoundsChanged = { rect -> itemBounds[file] = rect },
                                                     onSelect = { selectedFiles = setOf(file) },
                                                     onOpen = {
-                                                        if (file.isDirectory) updateActiveTab(false, file)
+                                                        if (file.isDirectory) updateActiveTab(false, file, false)
                                                         else openFile(context, file)
                                                     },
                                                     onContextTrigger = {
@@ -1084,7 +1377,7 @@ fun TabletFilesApp(
                                                     onBoundsChanged = { rect -> itemBounds[file] = rect },
                                                     onSelect = { selectedFiles = setOf(file) },
                                                     onOpen = {
-                                                        if (file.isDirectory) updateActiveTab(false, file)
+                                                        if (file.isDirectory) updateActiveTab(false, file, false)
                                                         else openFile(context, file)
                                                     },
                                                     onContextTrigger = {
@@ -1119,6 +1412,7 @@ fun TabletFilesApp(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     val statusText = when {
+                                        activeTab.isRecycleBin -> "${displayedTrash.size} items di Recycle Bin"
                                         activeTab.isHome && selectedFiles.isNotEmpty() -> "Selected: ${selectedFiles.first().name}"
                                         activeTab.isHome -> "Tap untuk membuka (Touch)  |  2x klik (Mouse)"
                                         selectedFiles.size > 1 -> "${displayedFiles.size} items  |  ${selectedFiles.size} dipilih"
@@ -1155,7 +1449,15 @@ fun TabletFilesApp(
                                 expanded = showBgMenu,
                                 onDismissRequest = { showBgMenu = false; showSortSubmenu = false }
                             ) {
-                                if (!activeTab.isHome) {
+                                if (activeTab.isRecycleBin) {
+                                    DropdownMenuItem(
+                                        text = { Text("Empty Recycle Bin", color = Color(0xFFE53935)) },
+                                        leadingIcon = { Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = Color(0xFFE53935)) },
+                                        enabled = trashEntries.isNotEmpty(),
+                                        onClick = { showBgMenu = false; showEmptyBinDialog = true }
+                                    )
+                                    HorizontalDivider()
+                                } else if (!activeTab.isHome) {
                                     DropdownMenuItem(
                                         text = { Text("New Folder") },
                                         leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null) },
@@ -1248,7 +1550,7 @@ fun TabletFilesApp(
         AlertDialog(
             onDismissRequest = { showExitDialog = false },
             title = { Text("Keluar dari aplikasi?") },
-            text = { Text("Apakah Anda yakin ingin menutup aplikasi?") },
+            text = { Text("Apakah Anda yakin ingin menutup FinManager?") },
             confirmButton = {
                 TextButton(onClick = {
                     showExitDialog = false
@@ -1257,6 +1559,24 @@ fun TabletFilesApp(
             },
             dismissButton = {
                 TextButton(onClick = { showExitDialog = false }) { Text("Batal") }
+            }
+        )
+    }
+
+    // Dialog Kosongkan Recycle Bin
+    if (showEmptyBinDialog) {
+        AlertDialog(
+            onDismissRequest = { showEmptyBinDialog = false },
+            title = { Text("Kosongkan Recycle Bin?") },
+            text = { Text("Semua ${trashEntries.size} item di dalam Recycle Bin akan dihapus permanen dan tidak dapat dipulihkan.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showEmptyBinDialog = false
+                    emptyRecycleBin()
+                }) { Text("Kosongkan", color = Color(0xFFE53935)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEmptyBinDialog = false }) { Text("Batal") }
             }
         )
     }
@@ -1335,11 +1655,21 @@ fun TabletFilesApp(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = if (activeTab.isHome) "Location: Home" else "Folder: ${activeTab.dir.name}",
+                        text = when {
+                            activeTab.isHome -> "Location: Home"
+                            activeTab.isRecycleBin -> "Location: Recycle Bin"
+                            else -> "Folder: ${activeTab.dir.name}"
+                        },
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 14.sp
                     )
-                    if (!activeTab.isHome) {
+                    if (activeTab.isRecycleBin) {
+                        Text(
+                            text = "Items: ${displayedTrash.size}",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                        )
+                    } else if (!activeTab.isHome) {
                         Text(
                             text = "Items: ${displayedFiles.size}",
                             fontSize = 13.sp,
@@ -1364,30 +1694,22 @@ fun TabletFilesApp(
         )
     }
 
-    // Dialog Hapus
+    // Dialog Hapus -> Pindahkan ke Recycle Bin
     if (filesToDelete.isNotEmpty()) {
         val label = if (filesToDelete.size == 1) "\"${filesToDelete.first().name}\"" else "${filesToDelete.size} item"
         AlertDialog(
             onDismissRequest = { filesToDelete = emptyList() },
-            title = { Text("Delete?") },
-            text = { Text("Yakin mau menghapus $label?") },
+            title = { Text("Pindahkan ke Recycle Bin?") },
+            text = { Text("Pindahkan $label ke Recycle Bin? Anda masih dapat memulihkannya nanti.") },
             confirmButton = {
                 TextButton(onClick = {
-                    var count = 0
-                    filesToDelete.forEach { target ->
-                        val ok = if (target.isDirectory) target.deleteRecursively() else target.delete()
-                        if (ok) count++
-                    }
-                    Toast.makeText(context, if (count > 0) "$count item dihapus" else "Gagal menghapus", Toast.LENGTH_SHORT).show()
-                    if (count > 0) {
-                        selectedFiles = emptySet()
-                        refreshTrigger++
-                    }
+                    val targets = filesToDelete
                     filesToDelete = emptyList()
-                }) { Text("Delete", color = Color(0xFFE53935)) }
+                    moveToRecycleBin(targets)
+                }) { Text("Hapus", color = Color(0xFFE53935)) }
             },
             dismissButton = {
-                TextButton(onClick = { filesToDelete = emptyList() }) { Text("Cancel") }
+                TextButton(onClick = { filesToDelete = emptyList() }) { Text("Batal") }
             }
         )
     }
@@ -1424,6 +1746,59 @@ fun TabletFilesApp(
                 TextButton(onClick = { fileToRename = null }) { Text("Cancel") }
             }
         )
+    }
+}
+
+@Composable
+fun TrashItemRow(
+    entry: TrashEntry,
+    cardBg: Color,
+    borderColor: Color,
+    onRestore: () -> Unit,
+    onDeleteForever: () -> Unit
+) {
+    val file = File(entry.trashFilePath)
+    Surface(
+        color = cardBg,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = if (entry.isDirectory) Icons.Rounded.Folder else Icons.Rounded.InsertDriveFile,
+                contentDescription = null,
+                tint = if (entry.isDirectory) Color(0xFFFFCA28) else Color(0xFF0067C0),
+                modifier = Modifier.size(26.dp)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = entry.originalName,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = (if (entry.isDirectory) "Folder" else formatSize(file.length())) +
+                        " • Asal: " + (File(entry.originalPath).parentFile?.name ?: "Internal"),
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                )
+            }
+            IconButton(onClick = onRestore) {
+                Icon(Icons.Rounded.Restore, contentDescription = "Restore", tint = Color(0xFF2E7D32))
+            }
+            IconButton(onClick = onDeleteForever) {
+                Icon(Icons.Rounded.DeleteForever, contentDescription = "Delete Forever", tint = Color(0xFFE53935))
+            }
+        }
     }
 }
 

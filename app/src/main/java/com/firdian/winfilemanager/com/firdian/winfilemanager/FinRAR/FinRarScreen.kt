@@ -1,27 +1,44 @@
 package com.firdian.winfilemanager.finrar
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.DriveFileMove
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.ArrowUpward
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+private val WinSurfaceBg = Color(0xFFF0F0F0)
+private val WinHeaderGray = Color(0xFFE4E4E4)
+private val WinBorderGray = Color(0xFFA0A0A0)
+private val WinDarkText = Color(0xFF1A1A1A)
+private val WinMutedText = Color(0xFF555555)
+private val WinSelectBlue = Color(0xFF0078D7)
+private val WinSelectSubtle = Color(0xFFD9ECFF)
+
 @Composable
 fun FinRarScreen(
     archiveFile: File,
@@ -32,23 +49,31 @@ fun FinRarScreen(
     var summary by remember { mutableStateOf<ArchiveSummary?>(null) }
     var allEntries by remember { mutableStateOf<List<FinRarEntry>>(emptyList()) }
     var currentPath by remember { mutableStateOf("") }
-    var searchQuery by remember { mutableStateOf("") }
+    var selectedPath by remember { mutableStateOf<String?>(null) }
     var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showSearchBar by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(true) }
     var isExtracting by remember { mutableStateOf(false) }
     var progressLabel by remember { mutableStateOf("") }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var showInfoDialog by remember { mutableStateOf(false) }
+    var showHelpDialog by remember { mutableStateOf(false) }
+    var previewEntry by remember { mutableStateOf<FinRarEntry?>(null) }
+
+    val dateFormatter = remember { SimpleDateFormat("MM/dd/yyyy HH:mm", Locale.US) }
 
     LaunchedEffect(archiveFile) {
         isLoading = true
         statusMessage = null
         currentPath = ""
+        selectedPath = null
         selectedPaths = emptySet()
         try {
             val (sum, entries) = FinRarEngine.inspectArchive(archiveFile)
             summary = sum
             allEntries = entries
+            statusMessage = "Ready"
         } catch (e: Exception) {
             statusMessage = "Gagal membuka arsip: ${e.message ?: "error tidak diketahui"}"
         } finally {
@@ -60,331 +85,543 @@ fun FinRarScreen(
         FinRarEngine.entriesAtPath(allEntries, currentPath, searchQuery)
     }
 
-    fun triggerExtract(extractToSubfolder: Boolean) {
+    fun navigateUp() {
+        selectedPath = null
+        if (currentPath.isEmpty()) {
+            onDismiss()
+        } else {
+            val idx = currentPath.lastIndexOf('/')
+            currentPath = if (idx >= 0) currentPath.substring(0, idx) else ""
+        }
+    }
+
+    fun runExtract(toSubfolder: Boolean) {
         if (isExtracting) return
         val baseDir = archiveFile.parentFile ?: File("/sdcard/Download")
-        val destDir = if (extractToSubfolder) {
+        val destDir = if (toSubfolder) {
             File(baseDir, archiveFile.nameWithoutExtension)
         } else {
             baseDir
         }
+        val targets = when {
+            selectedPaths.isNotEmpty() -> selectedPaths
+            selectedPath != null -> setOf(selectedPath!!)
+            else -> null
+        }
 
         scope.launch {
             isExtracting = true
-            statusMessage = null
+            statusMessage = "Extracting..."
             val result = FinRarEngine.extractEntries(
                 archiveFile = archiveFile,
                 destinationDir = destDir,
-                selectedPaths = selectedPaths.ifEmpty { null },
+                selectedPaths = targets,
                 onProgress = { item -> progressLabel = item }
             )
             isExtracting = false
             progressLabel = ""
             result.onSuccess { out ->
-                statusMessage = "Berhasil diekstrak ke: ${out.absolutePath}"
+                statusMessage = "Extracted to ${out.name}"
                 onExtracted(out)
             }.onFailure { err ->
-                statusMessage = "Gagal ekstrak: ${err.message}"
+                statusMessage = "Extract failed: ${err.message}"
             }
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+    fun runTestArchive() {
+        scope.launch {
+            isExtracting = true
+            statusMessage = "Testing archive..."
+            try {
+                val (_, entries) = FinRarEngine.inspectArchive(archiveFile)
+                val count = entries.count { !it.isDirectory }
+                statusMessage = "Test OK ($count files verified)"
+            } catch (e: Exception) {
+                statusMessage = "Test FAILED: ${e.message}"
+            } finally {
+                isExtracting = false
+            }
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = WinSurfaceBg
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // 1. Classic Window Title Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.White)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = Color(0xFF7A2E8E),
+                    shape = MaterialTheme.shapes.extraSmall,
+                    modifier = Modifier.size(20.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
                         Text(
-                            text = "FinRAR",
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
+                            text = "R",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
                         )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = archiveFile.name,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.titleMedium
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = archiveFile.name,
+                    color = WinDarkText,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close",
+                        tint = WinDarkText,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            HorizontalDivider(thickness = 1.dp, color = Color(0xFFD0D0D0))
+
+            // 2. Classic Menu Bar (File, Commands, Tools, Favorites, Options, Help)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.White)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                WinMenuItem("File") { runExtract(true) }
+                WinMenuItem("Commands") { runExtract(false) }
+                WinMenuItem("Tools") { runTestArchive() }
+                WinMenuItem("Favorites") { currentPath = "" }
+                WinMenuItem("Options") { showSearchBar = !showSearchBar }
+                WinMenuItem("Help") { showHelpDialog = true }
+            }
+
+            HorizontalDivider(thickness = 1.dp, color = Color(0xFFD8D8D8))
+
+            // 3. Classic Toolbar Icons (Extract To, Test, View, Find, Info, Select)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(WinSurfaceBg)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                WinToolbarButton(
+                    icon = Icons.Default.FolderZip,
+                    iconTint = Color(0xFF1E6BB8),
+                    label = "Extract To",
+                    onClick = { runExtract(true) }
+                )
+                WinToolbarButton(
+                    icon = Icons.Default.CheckBox,
+                    iconTint = Color(0xFFC62828),
+                    label = "Test",
+                    onClick = { runTestArchive() }
+                )
+                WinToolbarButton(
+                    icon = Icons.Default.MenuBook,
+                    iconTint = Color(0xFF2E7D32),
+                    label = "View",
+                    onClick = {
+                        val target = allEntries.firstOrNull { !it.isDirectory && it.fullPath == selectedPath }
+                            ?: visibleEntries.firstOrNull { !it.isDirectory }
+                        if (target != null) previewEntry = target
+                    }
+                )
+                WinToolbarButton(
+                    icon = Icons.Default.Search,
+                    iconTint = Color(0xFF1565C0),
+                    label = "Find",
+                    onClick = { showSearchBar = !showSearchBar }
+                )
+                WinToolbarButton(
+                    icon = Icons.Default.Info,
+                    iconTint = Color(0xFF0277BD),
+                    label = "Info",
+                    onClick = { showInfoDialog = true }
+                )
+                WinToolbarButton(
+                    icon = Icons.Default.SelectAll,
+                    iconTint = Color(0xFF6A1B9A),
+                    label = "Select All",
+                    onClick = {
+                        val filePaths = visibleEntries.filter { !it.isDirectory }.map { it.fullPath }.toSet()
+                        selectedPaths = if (selectedPaths.containsAll(filePaths) && filePaths.isNotEmpty()) {
+                            emptySet()
+                        } else {
+                            filePaths
+                        }
+                    }
+                )
+            }
+
+            if (showSearchBar) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    singleLine = true,
+                    placeholder = { Text("Find file in archive...", fontSize = 12.sp) },
+                    leadingIcon = { Icon(Icons.Default.Search, null, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = {
+                        IconButton(onClick = {
+                            searchQuery = ""
+                            showSearchBar = false
+                        }) {
+                            Icon(Icons.Default.Close, null, modifier = Modifier.size(18.dp))
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.White)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+
+            // 4. Up Arrow + Classic Address / Path Box
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(WinSurfaceBg)
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = Color.White,
+                    border = BorderStroke(1.dp, WinBorderGray),
+                    shape = MaterialTheme.shapes.extraSmall,
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clickable { navigateUp() }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowUpward,
+                            contentDescription = "Up",
+                            tint = WinDarkText,
+                            modifier = Modifier.size(16.dp)
                         )
-                        summary?.let { s ->
-                            Spacer(Modifier.width(8.dp))
-                            Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                shape = MaterialTheme.shapes.extraSmall
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(30.dp)
+                        .background(Color.White)
+                        .border(1.dp, WinBorderGray)
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = null,
+                        tint = Color(0xFF1976D2),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    val displayPath = if (currentPath.isEmpty()) {
+                        archiveFile.absolutePath
+                    } else {
+                        "${archiveFile.absolutePath}\${currentPath.replace('/', '\\')}"
+                    }
+                    Text(
+                        text = displayPath,
+                        color = WinDarkText,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = WinMutedText,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            if (isExtracting) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                )
+            }
+
+            // 5. Classic 4-Column List View (Name | Size | Type | Modified)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(Color.White)
+                    .border(1.dp, Color(0xFFD0D0D0))
+            ) {
+                // Table Header Row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(WinHeaderGray)
+                        .border(0.5.dp, Color(0xFFC0C0C0))
+                        .padding(vertical = 5.dp, horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Name",
+                        color = WinDarkText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Normal,
+                        modifier = Modifier.weight(1.45f)
+                    )
+                    Text(
+                        text = "Size",
+                        color = WinDarkText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Normal,
+                        modifier = Modifier.weight(0.65f)
+                    )
+                    Text(
+                        text = "Type",
+                        color = WinDarkText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Normal,
+                        modifier = Modifier.weight(1.05f)
+                    )
+                    Text(
+                        text = "Modified",
+                        color = WinDarkText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(0.95f)
+                    )
+                }
+
+                if (isLoading) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(strokeWidth = 2.dp)
+                    }
+                } else {
+                    LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        // Parent folder `..` row just like classic WinRAR
+                        item(key = ".._parent") {
+                            val isParentSelected = selectedPath == ".."
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(if (isParentSelected) WinSelectBlue else Color.Transparent)
+                                    .clickable {
+                                        if (isParentSelected) {
+                                            navigateUp()
+                                        } else {
+                                            selectedPath = ".."
+                                        }
+                                    }
+                                    .padding(vertical = 4.dp, horizontal = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
+                                Row(
+                                    modifier = Modifier.weight(1.45f),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Folder,
+                                        contentDescription = null,
+                                        tint = if (isParentSelected) Color.White else Color(0xFFE6B800),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "..",
+                                        color = if (isParentSelected) Color.White else WinDarkText,
+                                        fontSize = 12.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                                Spacer(Modifier.weight(0.65f))
                                 Text(
-                                    text = s.format.label,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold
+                                    text = "System Folder",
+                                    color = if (isParentSelected) Color.White else WinDarkText,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1.05f)
+                                )
+                                Spacer(Modifier.weight(0.95f))
+                            }
+                        }
+
+                        items(visibleEntries, key = { it.fullPath }) { entry ->
+                            val isHighlighted = selectedPath == entry.fullPath || entry.fullPath in selectedPaths
+                            val rowBg = when {
+                                selectedPath == entry.fullPath -> WinSelectBlue
+                                entry.fullPath in selectedPaths -> WinSelectSubtle
+                                else -> Color.Transparent
+                            }
+                            val textColor = if (selectedPath == entry.fullPath) Color.White else WinDarkText
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(rowBg)
+                                    .clickable {
+                                        if (entry.isDirectory) {
+                                            if (selectedPath == entry.fullPath) {
+                                                currentPath = entry.fullPath
+                                                selectedPath = null
+                                            } else {
+                                                selectedPath = entry.fullPath
+                                            }
+                                        } else {
+                                            if (selectedPath == entry.fullPath) {
+                                                previewEntry = entry
+                                            } else {
+                                                selectedPath = entry.fullPath
+                                            }
+                                        }
+                                    }
+                                    .padding(vertical = 4.dp, horizontal = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1.45f),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = if (entry.isDirectory) {
+                                            Icons.Default.Folder
+                                        } else {
+                                            Icons.AutoMirrored.Filled.InsertDriveFile
+                                        },
+                                        contentDescription = null,
+                                        tint = when {
+                                            selectedPath == entry.fullPath -> Color.White
+                                            entry.isDirectory -> Color(0xFFE6B800)
+                                            else -> Color(0xFF607D8B)
+                                        },
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = entry.name,
+                                        color = textColor,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                Text(
+                                    text = if (entry.isDirectory) "" else FinRarEngine.formatBytes(entry.size),
+                                    color = if (selectedPath == entry.fullPath) Color.White else WinMutedText,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(0.65f)
+                                )
+
+                                Text(
+                                    text = describeEntryType(entry),
+                                    color = textColor,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1.05f)
+                                )
+
+                                Text(
+                                    text = dateFormatter.format(Date(entry.lastModifiedMs)),
+                                    color = if (selectedPath == entry.fullPath) Color.White else WinMutedText,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(0.95f)
                                 )
                             }
                         }
                     }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Tutup FinRAR")
-                    }
                 }
-            )
-        },
-        bottomBar = {
-            val selectedSize = allEntries
-                .filter { !it.isDirectory && it.fullPath in selectedPaths }
-                .sumOf { it.size }
-            val displaySize = if (selectedPaths.isNotEmpty()) selectedSize else (summary?.totalUncompressedBytes ?: 0L)
+            }
 
-            Surface(tonalElevation = 3.dp) {
+            // 6. Classic Split Status Bar at Bottom
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(WinSurfaceBg)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .weight(1.1f)
+                        .height(24.dp)
+                        .background(Color.White)
+                        .border(1.dp, Color(0xFFC5C5C5))
+                        .padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = if (selectedPaths.isNotEmpty()) {
-                            "${selectedPaths.size} item dipilih"
-                        } else {
-                            "${summary?.totalFiles ?: 0} file, ${summary?.totalFolders ?: 0} folder"
-                        },
-                        style = MaterialTheme.typography.bodySmall
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = WinMutedText,
+                        modifier = Modifier.size(13.dp)
                     )
+                    Spacer(Modifier.width(4.dp))
                     Text(
-                        text = "Ukuran: ${FinRarEngine.formatBytes(displaySize)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-        }
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                WinRarToolButton(
-                    icon = Icons.AutoMirrored.Filled.DriveFileMove,
-                    label = "Extract To",
-                    onClick = { triggerExtract(extractToSubfolder = true) }
-                )
-                WinRarToolButton(
-                    icon = Icons.Default.Unarchive,
-                    label = "Extract Here",
-                    onClick = { triggerExtract(extractToSubfolder = false) }
-                )
-                WinRarToolButton(
-                    icon = Icons.Default.SelectAll,
-                    label = if (selectedPaths.isEmpty()) "Select All" else "Clear",
-                    onClick = {
-                        selectedPaths = if (selectedPaths.isEmpty()) {
-                            visibleEntries.map { it.fullPath }.toSet()
-                        } else {
-                            emptySet()
-                        }
-                    }
-                )
-                WinRarToolButton(
-                    icon = Icons.Default.Info,
-                    label = "Info",
-                    onClick = { showInfoDialog = true }
-                )
-            }
-
-            HorizontalDivider()
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = {
-                        if (currentPath.isNotEmpty()) {
-                            currentPath = currentPath.substringBeforeLast('/', missingDelimiterValue = "")
-                        }
-                    },
-                    enabled = currentPath.isNotEmpty()
-                ) {
-                    Icon(Icons.Default.ArrowUpward, contentDescription = "Folder Sebelumnya")
-                }
-
-                val pathDisplay = if (currentPath.isEmpty()) {
-                    "FinRAR:\\${archiveFile.name}"
-                } else {
-                    "FinRAR:\\${archiveFile.name}\\${currentPath.replace('/', '\\')}"
-                }
-
-                Surface(
-                    modifier = Modifier.weight(1f),
-                    shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow
-                ) {
-                    Text(
-                        text = pathDisplay,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        text = if (progressLabel.isNotEmpty()) progressLabel else (statusMessage ?: "Ready"),
+                        color = WinDarkText,
+                        fontSize = 11.sp,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodySmall
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-            }
 
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                singleLine = true,
-                placeholder = { Text("Cari file di dalam arsip...", fontSize = 13.sp) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Default.Close, contentDescription = "Hapus pencarian")
-                        }
-                    }
-                }
-            )
+                Spacer(Modifier.width(6.dp))
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Name",
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "Size",
-                    modifier = Modifier.width(72.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "Ratio",
-                    modifier = Modifier.width(52.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
-            if (isExtracting) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                Text(
-                    text = "Mengekstrak: $progressLabel",
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            statusMessage?.let { msg ->
-                Surface(
+                Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(8.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = MaterialTheme.shapes.small
+                        .weight(1.3f)
+                        .height(24.dp)
+                        .background(Color.White)
+                        .border(1.dp, Color(0xFFC5C5C5))
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = msg,
-                        modifier = Modifier.padding(10.dp),
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-            }
-
-            if (isLoading) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-            } else if (visibleEntries.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("Arsip kosong atau tidak ada item cocok.", style = MaterialTheme.typography.bodyMedium)
-                }
-            } else {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(visibleEntries, key = { it.fullPath }) { item ->
-                        val isChecked = item.fullPath in selectedPaths
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    if (isChecked) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
-                                    else Color.Transparent
-                                )
-                                .clickable {
-                                    if (item.isDirectory && searchQuery.isBlank()) {
-                                        currentPath = item.fullPath
-                                    } else {
-                                        selectedPaths = if (isChecked) {
-                                            selectedPaths - item.fullPath
-                                        } else {
-                                            selectedPaths + item.fullPath
-                                        }
-                                    }
-                                }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Checkbox(
-                                checked = isChecked,
-                                onCheckedChange = { checked ->
-                                    selectedPaths = if (checked) {
-                                        selectedPaths + item.fullPath
-                                    } else {
-                                        selectedPaths - item.fullPath
-                                    }
-                                }
-                            )
-                            Icon(
-                                imageVector = if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile,
-                                contentDescription = null,
-                                tint = if (item.isDirectory) Color(0xFFEAB308) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = item.name,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                            Text(
-                                text = if (item.isDirectory) "" else FinRarEngine.formatBytes(item.size),
-                                modifier = Modifier.width(72.dp),
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1
-                            )
-                            Text(
-                                text = if (item.isDirectory || item.ratioPercent == 0) "-" else "${item.ratioPercent}%",
-                                modifier = Modifier.width(52.dp),
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1
-                            )
-                        }
-                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                    val s = summary
+                    val summaryText = if (s != null) {
+                        "Total ${s.totalUncompressedBytes} bytes in ${s.totalFiles} files"
+                    } else {
+                        "0 bytes in 0 files"
                     }
+                    Text(
+                        text = summaryText,
+                        color = WinDarkText,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -394,40 +631,113 @@ fun FinRarScreen(
         val s = summary!!
         AlertDialog(
             onDismissRequest = { showInfoDialog = false },
-            title = { Text("Informasi Arsip — FinRAR") },
+            title = { Text("Archive Information", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Nama: ${s.file.name}")
-                    Text("Format: ${s.format.label}")
-                    Text("Total File: ${s.totalFiles}")
-                    Text("Total Folder: ${s.totalFolders}")
-                    Text("Ukuran Asli: ${FinRarEngine.formatBytes(s.totalUncompressedBytes)}")
-                    Text("Ukuran File Arsip: ${FinRarEngine.formatBytes(s.file.length())}")
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Name: ${s.file.name}", fontSize = 13.sp)
+                    Text("Format: ${s.format.label}", fontSize = 13.sp)
+                    Text("Files: ${s.totalFiles} | Folders: ${s.totalFolders}", fontSize = 13.sp)
+                    Text("Packed size: ${FinRarEngine.formatBytes(s.totalPackedBytes)}", fontSize = 13.sp)
+                    Text("Unpacked size: ${FinRarEngine.formatBytes(s.totalUncompressedBytes)}", fontSize = 13.sp)
+                    Text("Path: ${s.file.absolutePath}", fontSize = 12.sp, color = WinMutedText)
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showInfoDialog = false }) {
-                    Text("Tutup")
+                TextButton(onClick = { showInfoDialog = false }) { Text("OK") }
+            }
+        )
+    }
+
+    if (showHelpDialog) {
+        AlertDialog(
+            onDismissRequest = { showHelpDialog = false },
+            title = { Text("FinRAR Classic Help", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Tap 1x untuk memilih item, tap 2x (tap lagi saat terpilih) untuk membuka folder atau melihat info file. Gunakan Extract To untuk mengekstrak ke folder baru.",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showHelpDialog = false }) { Text("OK") }
+            }
+        )
+    }
+
+    previewEntry?.let { item ->
+        AlertDialog(
+            onDismissRequest = { previewEntry = null },
+            title = { Text(item.name, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Path: ${item.fullPath}", fontSize = 12.sp)
+                    Text("Type: ${describeEntryType(item)}", fontSize = 12.sp)
+                    Text("Size: ${FinRarEngine.formatBytes(item.size)} (${item.size} bytes)", fontSize = 12.sp)
+                    Text("Modified: ${dateFormatter.format(Date(item.lastModifiedMs))}", fontSize = 12.sp)
                 }
+            },
+            confirmButton = {
+                TextButton(onClick = { previewEntry = null }) { Text("Close") }
             }
         )
     }
 }
 
 @Composable
-private fun WinRarToolButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+private fun WinMenuItem(title: String, onClick: () -> Unit) {
+    Text(
+        text = title,
+        color = WinDarkText,
+        fontSize = 12.sp,
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .padding(vertical = 2.dp)
+    )
+}
+
+@Composable
+private fun WinToolbarButton(
+    icon: ImageVector,
+    iconTint: Color,
     label: String,
     onClick: () -> Unit
 ) {
     Column(
         modifier = Modifier
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 6.dp, vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(icon, contentDescription = label, modifier = Modifier.size(22.dp))
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = iconTint,
+            modifier = Modifier.size(24.dp)
+        )
         Spacer(Modifier.height(2.dp))
-        Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+        Text(
+            text = label,
+            color = WinDarkText,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+private fun describeEntryType(entry: FinRarEntry): String {
+    if (entry.isDirectory) return "File folder"
+    val ext = entry.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    return when (ext) {
+        "" -> "File"
+        "ini", "cfg", "conf", "prop" -> "Configuration settings"
+        "txt", "log", "md" -> "Text Document"
+        "kt", "java", "xml", "json", "html", "js", "py" -> "${ext.uppercase(Locale.ROOT)} Source File"
+        "png", "jpg", "jpeg", "webp", "gif" -> "${ext.uppercase(Locale.ROOT)} Image"
+        "mp4", "mkv", "avi" -> "${ext.uppercase(Locale.ROOT)} Video"
+        "mp3", "wav", "ogg" -> "${ext.uppercase(Locale.ROOT)} Audio"
+        "apk" -> "Android Package"
+        "zip", "rar", "7z", "tar", "gz" -> "${ext.uppercase(Locale.ROOT)} Archive"
+        else -> "${ext.uppercase(Locale.ROOT)} File"
     }
 }

@@ -51,7 +51,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import com.firdian.winfilemanager.finrar.FinRarScreen
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -563,7 +562,6 @@ fun TabletFilesApp(
     var isScanningDuplicates by remember { mutableStateOf(false) }
 
     var archiveToOpen by remember { mutableStateOf<File?>(null) }
-    var finRarTarget by remember { mutableStateOf<File?>(null) }
     var archivePassword by remember { mutableStateOf("") }
     var showPasswordDialog by remember { mutableStateOf(false) }
     var archiveEntries by remember { mutableStateOf<List<ArchiveEntryItem>>(emptyList()) }
@@ -1168,7 +1166,7 @@ fun TabletFilesApp(
         focusManager.clearFocus()
         when {
             file.isDirectory -> navigateTo(false, file, false)
-            isArchiveFile(file) -> { finRarTarget = file }
+            isArchiveFile(file) -> openFile(context, file)
             isImageFile(file) -> openImageViewer(file, listContext)
             isAudioFile(file) -> audioPlayerTarget = file
             isVideoFile(file) -> videoPlayerTarget = file
@@ -2353,14 +2351,6 @@ fun TabletFilesApp(
         )
     }
 
-
-    finRarTarget?.let { targetArchive ->
-        FinRarScreen(
-            archiveFile = targetArchive,
-            onDismiss = { finRarTarget = null },
-            onExtracted = { refreshTrigger++ }
-        )
-    }
 
     if (showExitDialog) AlertDialog(onDismissRequest = { showExitDialog = false }, title = { Text("Keluar dari aplikasi?") }, text = { Text("Apakah Anda yakin ingin menutup FinManager?") }, confirmButton = { TextButton(onClick = { showExitDialog = false; activity?.finish() }) { Text("Keluar", color = Color(0xFFE53935)) } }, dismissButton = { TextButton(onClick = { showExitDialog = false }) { Text("Batal") } })
     if (showEmptyBinDialog) AlertDialog(onDismissRequest = { showEmptyBinDialog = false }, title = { Text("Kosongkan Recycle Bin?") }, text = { Text("Semua ${trashEntries.size} item di dalam Recycle Bin akan dihapus permanen.") }, confirmButton = { TextButton(onClick = { showEmptyBinDialog = false; emptyRecycleBin() }) { Text("Kosongkan", color = Color(0xFFE53935)) } }, dismissButton = { TextButton(onClick = { showEmptyBinDialog = false }) { Text("Batal") } })

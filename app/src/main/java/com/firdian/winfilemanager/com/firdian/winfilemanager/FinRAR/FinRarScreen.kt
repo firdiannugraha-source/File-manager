@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -146,7 +147,7 @@ fun FinRarScreen(
     }
 
     fun openEntryViewer(entry: FinRarEntry) {
-        openEntryViewer(entry)
+        previewEntry = entry
         previewBytes = null
         previewError = null
         isLoadingPreview = true
@@ -632,11 +633,11 @@ fun FinRarScreen(
     }
 
     if (showExtractDialog) {
-        val baseDir = archiveFile.parentFile ?: Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOAD)
+        val baseDir = archiveFile.parentFile ?: File(Environment.getExternalStorageDirectory(), "Download")
         var browseDir by remember(showExtractDialog) { mutableStateOf(baseDir) }
         val presets = remember {
             listOf(
-                "Download" to Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOAD),
+                "Download" to File(Environment.getExternalStorageDirectory(), "Download"),
                 "Documents" to Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS),
                 "Storage" to Environment.getExternalStorageDirectory(),
                 "Folder Arsip" to baseDir

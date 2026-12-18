@@ -343,7 +343,7 @@ fun FinRarScreen(
                     val displayPath = if (currentPath.isEmpty()) {
                         archiveFile.absolutePath
                     } else {
-                        "${archiveFile.absolutePath}\${currentPath.replace('/', '\\')}"
+                        "${archiveFile.absolutePath}\\${currentPath.replace('/', '\\')}"
                     }
                     Text(
                         text = displayPath,

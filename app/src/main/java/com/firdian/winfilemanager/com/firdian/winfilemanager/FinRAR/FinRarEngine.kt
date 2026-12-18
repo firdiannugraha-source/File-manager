@@ -294,6 +294,59 @@ object FinRarEngine {
         return target
     }
 
+    suspend fun readEntryBytes(
+        archiveFile: File,
+        entryFullPath: String,
+        maxBytes: Long = 2L * 1024L * 1024L
+    ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        runCatching {
+            val targetNorm = entryFullPath.replace('\\', '/').trim('/')
+            val format = detectFormat(archiveFile)
+            when (format) {
+                ArchiveFormat.SEVEN_Z -> {
+                    SevenZFile(archiveFile).use { sevenZ ->
+                        var entry = sevenZ.nextEntry
+                        while (entry != null) {
+                            val norm = entry.name.replace('\\', '/').trim('/')
+                            if (!entry.isDirectory && norm == targetNorm) {
+                                val out = java.io.ByteArrayOutputStream()
+                                val buf = ByteArray(8192)
+                                var len: Int
+                                while (sevenZ.read(buf).also { len = it } != -1) {
+                                    out.write(buf, 0, len)
+                                    if (out.size() >= maxBytes) break
+                                }
+                                return@runCatching out.toByteArray()
+                            }
+                            entry = sevenZ.nextEntry
+                        }
+                    }
+                    error("Entry tidak ditemukan di 7z")
+                }
+                else -> {
+                    openArchiveStream(archiveFile, format)?.use { ais ->
+                        var currentEntry: ArchiveEntry? = ais.nextEntry
+                        while (currentEntry != null) {
+                            val norm = currentEntry.name.replace('\\', '/').trim('/')
+                            if (!currentEntry.isDirectory && norm == targetNorm && ais.canReadEntryData(currentEntry)) {
+                                val out = java.io.ByteArrayOutputStream()
+                                val buf = ByteArray(8192)
+                                var len: Int
+                                while (ais.read(buf).also { len = it } != -1) {
+                                    out.write(buf, 0, len)
+                                    if (out.size() >= maxBytes) break
+                                }
+                                return@runCatching out.toByteArray()
+                            }
+                            currentEntry = ais.nextEntry
+                        }
+                    }
+                    error("Entry tidak ditemukan di arsip")
+                }
+            }
+        }
+    }
+
     fun formatBytes(bytes: Long): String {
         if (bytes < 1024L) return "$bytes B"
         val kb = bytes / 1024.0

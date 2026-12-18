@@ -4,11 +4,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -16,6 +14,14 @@ import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import android.graphics.BitmapFactory
+import android.os.Environment
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items as lazyItems
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -62,6 +68,10 @@ fun FinRarScreen(
     var customFolderInput by remember { mutableStateOf("") }
     var showHelpDialog by remember { mutableStateOf(false) }
     var previewEntry by remember { mutableStateOf<FinRarEntry?>(null) }
+    var previewBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var previewError by remember { mutableStateOf<String?>(null) }
+    var isLoadingPreview by remember { mutableStateOf(false) }
+    var nestedArchiveFile by remember { mutableStateOf<File?>(null) }
 
     val dateFormatter = remember { SimpleDateFormat("MM/dd/yyyy HH:mm", Locale.US) }
 
@@ -135,18 +145,25 @@ fun FinRarScreen(
         }
     }
 
-    fun runTestArchive() {
+    fun openEntryViewer(entry: FinRarEntry) {
+        openEntryViewer(entry)
+        previewBytes = null
+        previewError = null
+        isLoadingPreview = true
         scope.launch {
-            isExtracting = true
-            statusMessage = "Testing archive..."
-            try {
-                val (_, entries) = FinRarEngine.inspectArchive(archiveFile)
-                val count = entries.count { !it.isDirectory }
-                statusMessage = "Test OK ($count files verified)"
-            } catch (e: Exception) {
-                statusMessage = "Test FAILED: ${e.message}"
-            } finally {
-                isExtracting = false
+            val res = FinRarEngine.readEntryBytes(archiveFile, entry.fullPath)
+            isLoadingPreview = false
+            res.onSuccess { bytes ->
+                previewBytes = bytes
+                val lower = entry.name.lowercase(Locale.ROOT)
+                if (lower.endsWith(".zip") || lower.endsWith(".tar") || lower.endsWith(".tar.gz") || lower.endsWith(".tgz") || lower.endsWith(".7z")) {
+                    val cacheSub = File(File(archiveFile.parentFile ?: File("/sdcard/Download"), ".finrar_cache"), entry.name)
+                    cacheSub.parentFile?.mkdirs()
+                    cacheSub.writeBytes(bytes)
+                    nestedArchiveFile = cacheSub
+                }
+            }.onFailure { err ->
+                previewError = err.message ?: "Gagal membaca isi file"
             }
         }
     }
@@ -203,26 +220,6 @@ fun FinRarScreen(
 
             HorizontalDivider(thickness = 1.dp, color = Color(0xFFD0D0D0))
 
-            // 2. Classic Menu Bar (File, Commands, Tools, Favorites, Options, Help)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color.White)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                WinMenuItem("File") { extractToSubfolder = true; customFolderInput = archiveFile.nameWithoutExtension; showExtractDialog = true }
-                WinMenuItem("Commands") { extractToSubfolder = false; customFolderInput = ""; showExtractDialog = true }
-                WinMenuItem("Tools") { runTestArchive() }
-                WinMenuItem("Favorites") { currentPath = "" }
-                WinMenuItem("Options") { showSearchBar = !showSearchBar }
-                WinMenuItem("Help") { showHelpDialog = true }
-            }
-
-            HorizontalDivider(thickness = 1.dp, color = Color(0xFFD8D8D8))
-
             // 3. Classic Toolbar Icons (Extract To, Test, View, Find, Info, Select)
             Row(
                 modifier = Modifier
@@ -240,19 +237,20 @@ fun FinRarScreen(
                     onClick = { extractToSubfolder = true; customFolderInput = archiveFile.nameWithoutExtension; showExtractDialog = true }
                 )
                 WinToolbarButton(
-                    icon = Icons.Default.CheckBox,
-                    iconTint = Color(0xFFC62828),
-                    label = "Test",
-                    onClick = { runTestArchive() }
-                )
-                WinToolbarButton(
                     icon = Icons.Default.MenuBook,
                     iconTint = Color(0xFF2E7D32),
                     label = "View",
                     onClick = {
-                        val target = allEntries.firstOrNull { !it.isDirectory && it.fullPath == selectedPath }
+                        val target = allEntries.firstOrNull { it.fullPath == selectedPath }
                             ?: visibleEntries.firstOrNull { !it.isDirectory }
-                        if (target != null) previewEntry = target
+                        if (target != null) {
+                            if (target.isDirectory) {
+                                currentPath = target.fullPath
+                                selectedPath = null
+                            } else {
+                                openEntryViewer(target)
+                            }
+                        }
                     }
                 )
                 WinToolbarButton(
@@ -502,7 +500,7 @@ fun FinRarScreen(
                                             }
                                         } else {
                                             if (selectedPath == entry.fullPath) {
-                                                previewEntry = entry
+                                                openEntryViewer(entry)
                                             } else {
                                                 selectedPath = entry.fullPath
                                             }
@@ -634,48 +632,115 @@ fun FinRarScreen(
     }
 
     if (showExtractDialog) {
-        val baseDir = archiveFile.parentFile ?: File("/sdcard/Download")
+        val baseDir = archiveFile.parentFile ?: Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOAD)
+        var browseDir by remember(showExtractDialog) { mutableStateOf(baseDir) }
+        val presets = remember {
+            listOf(
+                "Download" to Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOAD),
+                "Documents" to Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS),
+                "Storage" to Environment.getExternalStorageDirectory(),
+                "Folder Arsip" to baseDir
+            )
+        }
+        val subDirs = remember(browseDir) {
+            (browseDir.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") } ?: emptyList())
+                .sortedBy { it.name.lowercase(Locale.ROOT) }
+        }
         AlertDialog(
             onDismissRequest = { showExtractDialog = false },
-            title = { Text("Extract Archive", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            title = { Text("Extract To Folder", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Folder dasar: ${baseDir.absolutePath}", fontSize = 12.sp, color = WinMutedText)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(
-                            selected = extractToSubfolder,
-                            onClick = {
-                                extractToSubfolder = true
-                                if (customFolderInput.isBlank()) {
-                                    customFolderInput = archiveFile.nameWithoutExtension
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        lazyItems(presets) { (label, dir) ->
+                            FilterChip(
+                                selected = browseDir.absolutePath == dir.absolutePath,
+                                onClick = {
+                                    browseDir = dir
+                                    customFolderInput = dir.absolutePath
+                                },
+                                label = { Text(label, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = browseDir.absolutePath,
+                            fontSize = 11.sp,
+                            color = WinMutedText,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        browseDir.parentFile?.let { parent ->
+                            TextButton(onClick = {
+                                browseDir = parent
+                                customFolderInput = parent.absolutePath
+                            }) { Text("Up", fontSize = 11.sp) }
+                        }
+                    }
+
+                    Surface(
+                        color = Color.White,
+                        border = BorderStroke(1.dp, Color(0xFFD0D0D0)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 160.dp)
+                    ) {
+                        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                            subDirs.forEach { folder ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            if (customFolderInput == folder.absolutePath) WinSelectSubtle else Color.Transparent
+                                        )
+                                        .clickable {
+                                            browseDir = folder
+                                            customFolderInput = folder.absolutePath
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Default.Folder, null, tint = Color(0xFFE6B800), modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(folder.name, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
-                        )
-                        Text("Buat subfolder nama arsip", fontSize = 13.sp)
+                        }
                     }
+
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(
-                            selected = !extractToSubfolder,
-                            onClick = { extractToSubfolder = false }
+                        Checkbox(
+                            checked = extractToSubfolder,
+                            onCheckedChange = { extractToSubfolder = it }
                         )
-                        Text("Langsung di folder dasar / custom path", fontSize = 13.sp)
+                        Text("Buat subfolder nama arsip di dalam tujuan", fontSize = 12.sp)
                     }
+
                     OutlinedTextField(
                         value = customFolderInput,
                         onValueChange = { customFolderInput = it },
                         singleLine = true,
-                        label = { Text("Nama subfolder atau path tujuan", fontSize = 12.sp) },
-                        placeholder = { Text("mis. Hasil_Ekstrak atau /sdcard/Download/Tujuan", fontSize = 11.sp) },
+                        label = { Text("Path tujuan ekstrak", fontSize = 12.sp) },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val useSub = extractToSubfolder
-                    val custom = customFolderInput
+                    val chosen = customFolderInput.ifBlank { browseDir.absolutePath }
+                    val target = if (extractToSubfolder) File(chosen, archiveFile.nameWithoutExtension) else File(chosen)
                     showExtractDialog = false
-                    startExtractWithPath(useSub, custom)
+                    startExtractWithPath(false, target.absolutePath)
                 }) { Text("Extract") }
             },
             dismissButton = {
@@ -722,34 +787,87 @@ fun FinRarScreen(
     }
 
     previewEntry?.let { item ->
+        val lower = item.name.lowercase(Locale.ROOT)
+        val isImage = lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp") || lower.endsWith(".gif")
+        val bitmap = remember(previewBytes, isImage) {
+            if (isImage && previewBytes != null) {
+                BitmapFactory.decodeByteArray(previewBytes, 0, previewBytes!!.size)?.asImageBitmap()
+            } else null
+        }
         AlertDialog(
-            onDismissRequest = { previewEntry = null },
+            onDismissRequest = {
+                previewEntry = null
+                previewBytes = null
+                previewError = null
+            },
             title = { Text(item.name, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Path: ${item.fullPath}", fontSize = 12.sp)
-                    Text("Type: ${describeEntryType(item)}", fontSize = 12.sp)
-                    Text("Size: ${FinRarEngine.formatBytes(item.size)} (${item.size} bytes)", fontSize = 12.sp)
-                    Text("Modified: ${dateFormatter.format(Date(item.lastModifiedMs))}", fontSize = 12.sp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        "Type: ${describeEntryType(item)} • ${FinRarEngine.formatBytes(item.size)}",
+                        fontSize = 11.sp,
+                        color = WinMutedText
+                    )
+                    when {
+                        isLoadingPreview -> {
+                            Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(strokeWidth = 2.dp)
+                            }
+                        }
+                        previewError != null -> {
+                            Text("Error: $previewError", fontSize = 12.sp, color = Color(0xFFC62828))
+                        }
+                        bitmap != null -> {
+                            Image(
+                                bitmap = bitmap,
+                                contentDescription = item.name,
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp)
+                            )
+                        }
+                        previewBytes != null -> {
+                            val textPreview = remember(previewBytes) {
+                                String(previewBytes!!, Charsets.UTF_8)
+                            }
+                            Surface(
+                                color = Color(0xFFF7F7F7),
+                                border = BorderStroke(1.dp, Color(0xFFD0D0D0)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = textPreview,
+                                    fontSize = 11.sp,
+                                    color = WinDarkText,
+                                    modifier = Modifier.padding(8.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { previewEntry = null }) { Text("Close") }
+                nestedArchiveFile?.let { nested ->
+                    TextButton(onClick = {
+                        val f = nested
+                        previewEntry = null
+                        nestedArchiveFile = null
+                        onExtracted(f)
+                    }) { Text("Buka Arsip") }
+                }
+                TextButton(onClick = {
+                    previewEntry = null
+                    previewBytes = null
+                    previewError = null
+                    nestedArchiveFile = null
+                }) { Text("Close") }
             }
         )
     }
-}
-
-@Composable
-private fun WinMenuItem(title: String, onClick: () -> Unit) {
-    Text(
-        text = title,
-        color = WinDarkText,
-        fontSize = 12.sp,
-        modifier = Modifier
-            .clickable(onClick = onClick)
-            .padding(vertical = 2.dp)
-    )
 }
 
 @Composable

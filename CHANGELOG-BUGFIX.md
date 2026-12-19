@@ -34,3 +34,12 @@ Lainnya
 Build/CI
 - Workflow: keystore kosong tidak lagi merusak build, versi Gradle dipin (8.9). build.gradle.kts mengabaikan keystore 0 byte.
 - Struktur folder `winfilemanager/com/firdian/winfilemanager` dirapikan (package tidak berubah).
+
+Drag & drop
+- Drag & drop (dan seleksi blok) lewat layar sentuh dihapus; hanya mouse.
+- Saat menyeret dengan mouse dan sesaat setelah drop (600 ms), navigasi/pembukaan folder diblok, sehingga drop ke folder tidak lagi membuka isi folder.
+
+Drag & drop (permintaan fitur)
+- Drag & drop lewat layar sentuh dihapus (sentuhan kembali murni scroll/tap). Seleksi blok dan drag file kini khusus mouse.
+- Mouse: saat menyeret file lalu menahan kursor ~0,7 detik di atas folder (di daftar maupun di sidebar), folder dibuka otomatis; file bisa dijatuhkan di dalamnya.
+- Dilepas di area kosong = file dipindahkan ke folder yang sedang terbuka (tidak berbuat apa-apa jika file sudah ada di folder itu).

@@ -697,6 +697,7 @@ fun TabletFilesApp(
     var draggingFiles by remember { mutableStateOf<List<File>>(emptyList()) }
     var dragPointerInRoot by remember { mutableStateOf(Offset.Zero) }
     var hoveredDropFolder by remember { mutableStateOf<File?>(null) }
+    // Selama menyeret (dan sesaat setelah drop) navigasi/pembukaan folder diblok agar drop tidak memicu buka folder.
 
     var showBgMenu by remember { mutableStateOf(false) }
     var bgMenuOffset by remember { mutableStateOf(IntOffset.Zero) }
@@ -969,6 +970,18 @@ fun TabletFilesApp(
             else -> {
                 selectedFiles = setOf(file)
                 lastClickedFile = file
+            }
+        }
+    }
+
+    // Seret file dengan mouse lalu tahan di atas folder: folder dibuka dulu supaya file bisa dijatuhkan di dalamnya.
+    LaunchedEffect(hoveredDropFolder, draggingFiles.isNotEmpty()) {
+        val f = hoveredDropFolder
+        if (f != null && f.isDirectory && draggingFiles.isNotEmpty()) {
+            delay(700)
+            if (hoveredDropFolder?.absolutePath == f.absolutePath && draggingFiles.isNotEmpty()) {
+                hoveredDropFolder = null
+                navigateTo(false, f, false)
             }
         }
     }
@@ -1341,6 +1354,7 @@ fun TabletFilesApp(
 
     val currentDisplayedFiles by rememberUpdatedState(displayedFiles)
     val currentSelectedFiles by rememberUpdatedState(selectedFiles)
+    val currentActiveDir by rememberUpdatedState(activeTab.dir)
 
     val displayedTrash = remember(trashEntries, searchQuery) {
         val sorted = trashEntries.sortedByDescending { it.deletedAt }
@@ -1801,7 +1815,9 @@ fun TabletFilesApp(
                                 if (!activeTab.isHome && !activeTab.isRecycleBin) {
                                     awaitEachGesture {
                                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                        if (down.type == PointerType.Mouse && currentEvent.buttons.isSecondaryPressed) {
+                                        // Layar sentuh: tidak ada drag & drop / seleksi blok (hanya mouse).
+                                        if (down.type != PointerType.Mouse) return@awaitEachGesture
+                                        if (currentEvent.buttons.isSecondaryPressed) {
                                             return@awaitEachGesture
                                         }
                                         val startRoot = down.position + containerOffsetInRoot
@@ -1809,8 +1825,6 @@ fun TabletFilesApp(
                                         val selectedNow = currentSelectedFiles
                                         val hitItem = filesNow.firstOrNull { f -> itemBounds[f]?.contains(startRoot) == true }
                                         if (hitItem != null && (down.type != PointerType.Mouse || currentEvent.buttons.isPrimaryPressed)) {
-                                            val isTouch = down.type != PointerType.Mouse
-                                            val downTime = System.currentTimeMillis()
                                             var isDraggingFile = false
                                             while (true) {
                                                 val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -1823,13 +1837,18 @@ fun TabletFilesApp(
                                                             val toMove = draggingFiles.filter { it.absolutePath != target.absolutePath }
                                                             if (toMove.isNotEmpty()) executePasteWithConflict(FileClipboard(toMove, ClipboardAction.MOVE), target, ConflictChoice.KEEP_BOTH)
                                                         }
-                                                        draggingFiles = emptyList(); hoveredDropFolder = null; change.consume()
+                                                        if (target == null || !target.isDirectory) {
+                                                            // Dilepas di area kosong: pindahkan ke folder yang sedang terbuka (mis. setelah folder dibuka otomatis).
+                                                            val dir = currentActiveDir
+                                                            val toMoveHere = draggingFiles.filter { it.parentFile?.absolutePath != dir.absolutePath && it.absolutePath != dir.absolutePath }
+                                                            if (toMoveHere.isNotEmpty()) executePasteWithConflict(FileClipboard(toMoveHere, ClipboardAction.MOVE), dir, ConflictChoice.KEEP_BOTH)
+                                                        }
+                                                        event.changes.forEach { it.consume() }; draggingFiles = emptyList(); hoveredDropFolder = null
                                                     }
                                                     break
                                                 }
                                                 val dist = (currentRoot - startRoot).getDistance()
-                                                val heldLongEnough = !isTouch || (System.currentTimeMillis() - downTime) >= 350L
-                                                if (!isDraggingFile && dist > 24f && heldLongEnough) {
+                                                if (!isDraggingFile && dist > 24f) {
                                                     isDraggingFile = true
                                                     draggingFiles = if (hitItem in selectedNow) selectedNow.toList() else listOf(hitItem)
                                                 }
@@ -2142,8 +2161,8 @@ fun TabletFilesApp(
 
                                 Row(modifier = Modifier.fillMaxWidth().background(cardBg).padding(horizontal = 14.dp, vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                                     val statusText = when {
-                                        draggingFiles.isNotEmpty() && hoveredDropFolder != null -> "Lepaskan untuk memindahkan ke \"${hoveredDropFolder!!.name}\""
-                                        draggingFiles.isNotEmpty() -> "Menyeret ${draggingFiles.size} item..."
+                                        draggingFiles.isNotEmpty() && hoveredDropFolder != null -> "Lepaskan untuk memindahkan ke \"${hoveredDropFolder!!.name}\" (tahan sebentar untuk membuka folder)"
+                                        draggingFiles.isNotEmpty() -> "Menyeret ${draggingFiles.size} item... lepaskan di area kosong untuk memindahkan ke folder ini"
                                         activeTab.isRecycleBin -> "${displayedTrash.size} items di Recycle Bin"
                                         activeTab.isHome -> "Tap untuk membuka (Touch)  |  2x klik (Mouse)"
                                         selectedFiles.size > 1 -> "${displayedFiles.size} items  |  ${selectedFiles.size} dipilih"

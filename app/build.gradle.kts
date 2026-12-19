@@ -19,7 +19,7 @@ android {
     signingConfigs {
         create("release") {
             val keystoreFile = file("${rootDir}/keystore.jks")
-            if (keystoreFile.exists()) {
+            if (keystoreFile.exists() && keystoreFile.length() > 0L) {
                 storeFile = keystoreFile
                 storePassword = System.getenv("KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("KEY_ALIAS")
@@ -31,14 +31,14 @@ android {
     buildTypes {
         getByName("debug") {
             val keystoreFile = file("${rootDir}/keystore.jks")
-            if (keystoreFile.exists()) {
+            if (keystoreFile.exists() && keystoreFile.length() > 0L) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
         getByName("release") {
             isMinifyEnabled = false
             val keystoreFile = file("${rootDir}/keystore.jks")
-            if (keystoreFile.exists()) {
+            if (keystoreFile.exists() && keystoreFile.length() > 0L) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }

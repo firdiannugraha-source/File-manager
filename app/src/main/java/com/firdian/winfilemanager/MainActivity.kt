@@ -1,6 +1,17 @@
 package com.firdian.winfilemanager
 
 import android.Manifest
+import com.caverock.androidsvg.SVG
+import androidx.core.graphics.drawable.toBitmap
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.AnnotatedString
+import android.os.ParcelFileDescriptor
+import android.graphics.pdf.PdfRenderer
+import android.database.sqlite.SQLiteDatabase
 import org.apache.commons.compress.archivers.sevenz.SevenZOutputFile
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.text.KeyboardOptions
@@ -3857,11 +3868,13 @@ fun PreviewPane(file: File?, cardBg: Color, borderColor: Color, onEditText: (Fil
             var textPreview by remember(file) { mutableStateOf<String?>(null) }
             var tablePreview by remember(file) { mutableStateOf<List<List<String>>?>(null) }
             var tableError by remember(file) { mutableStateOf<String?>(null) }
+            var rich by remember(file) { mutableStateOf<RichPreview?>(null) }
+            val ctx = LocalContext.current
             LaunchedEffect(file) {
-                previewBitmap = null; textPreview = null; tablePreview = null; tableError = null
+                previewBitmap = null; textPreview = null; tablePreview = null; tableError = null; rich = null
                 when {
-                    isImageFile(file) -> previewBitmap = loadThumbnail(file, 512)
-                    isVideoFile(file) -> previewBitmap = loadVideoThumbnail(file)
+                    isImageFile(file) -> { previewBitmap = loadThumbnail(file, 512); rich = buildMediaFacts(file) }
+                    isVideoFile(file) -> { previewBitmap = loadVideoThumbnail(file); rich = buildMediaFacts(file) }
                     isSpreadsheetFile(file) -> {
                         val ext = file.extension.lowercase()
                         if (ext == "xls") {
@@ -3872,7 +3885,7 @@ fun PreviewPane(file: File?, cardBg: Color, borderColor: Color, onEditText: (Fil
                             else tableError = "Isi spreadsheet kosong atau gagal dibaca."
                         }
                     }
-                    isTextFile(file) -> textPreview = withContext(Dispatchers.IO) { try { file.bufferedReader().use { r -> val b = CharArray(2000); val n = r.read(b); if (n > 0) String(b, 0, n) else "(Kosong)" } } catch (_: Exception) { "Gagal membaca." } }
+                    else -> { val r = buildRichPreview(ctx, file); if (r != null) rich = r else if (isTextFile(file)) textPreview = withContext(Dispatchers.IO) { try { file.bufferedReader().use { r -> val b = CharArray(2000); val n = r.read(b); if (n > 0) String(b, 0, n) else "(Kosong)" } } catch (_: Exception) { "Gagal membaca." } } }
                 }
             }
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -3913,6 +3926,7 @@ fun PreviewPane(file: File?, cardBg: Color, borderColor: Color, onEditText: (Fil
                         }
                     }
                     tableError != null -> Text(tableError!!, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+                    rich != null && rich!!.hasBody -> RichPreviewBody(rich!!, file, borderColor, onEditText)
                     textPreview != null -> { Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f), shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth()) { Text(textPreview!!, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(8.dp)) }; TextButton(onClick = { onEditText(file) }) { Text("Edit di Built-in Editor", fontSize = 12.sp) } }
                     else -> Box(modifier = Modifier.fillMaxWidth().height(110.dp), contentAlignment = Alignment.Center) { FileIconOrThumb(file, 56) }
                 }
@@ -3920,14 +3934,705 @@ fun PreviewPane(file: File?, cardBg: Color, borderColor: Color, onEditText: (Fil
                 Text("Type: ${getFileTypeLabel(file)}", fontSize = 11.sp)
                 if (!file.isDirectory) Text("Size: ${formatSize(file.length())}", fontSize = 11.sp)
                 Text("Modified: ${formatDate(file.lastModified())}", fontSize = 11.sp)
+                rich?.facts?.forEach { (k, v) -> Text("$k: $v", fontSize = 11.sp) }
             }
         }
+    }
+}
+
+// ================= Pratinjau kaya: PDF, audio, arsip, APK, SVG, Office, font, EPUB, Markdown, kode, dll. =================
+class RichPreview(
+    val bitmap: Bitmap? = null,
+    val title: String? = null,
+    val facts: List<Pair<String, String>> = emptyList(),
+    val text: String? = null,
+    val styled: AnnotatedString? = null,
+    val lines: List<String> = emptyList(),
+    val linesTitle: String? = null,
+    val table: List<List<String>>? = null,
+    val typeface: android.graphics.Typeface? = null,
+    val note: String? = null,
+    val monospace: Boolean = false,
+    val editable: Boolean = false
+) {
+    val hasBody: Boolean
+        get() = bitmap != null || title != null || text != null || styled != null || lines.isNotEmpty() ||
+            table != null || typeface != null || note != null
+}
+
+private val C_COMMENT = Color(0xFF6A737D)
+private val C_STRING = Color(0xFF2E7D32)
+private val C_NUMBER = Color(0xFF1565C0)
+private val C_KEYWORD = Color(0xFF7B1FA2)
+private val C_TAG = Color(0xFFE65100)
+
+private val CODE_EXT = setOf(
+    "kt", "kts", "java", "js", "ts", "tsx", "jsx", "vue", "css", "py", "rb", "sh", "bat", "c", "cpp", "h", "hpp", "cs",
+    "go", "rs", "php", "sql", "swift", "dart", "lua", "yaml", "yml", "toml", "ini", "conf", "cfg", "properties", "gradle"
+)
+private val XML_EXT = setOf("xml", "html", "htm", "xhtml")
+private val HASH_COMMENT_EXT = setOf("py", "sh", "yaml", "yml", "toml", "ini", "conf", "cfg", "properties", "rb")
+
+private val CODE_KEYWORDS = setOf(
+    "abstract", "as", "break", "case", "catch", "class", "const", "continue", "def", "default", "do", "else", "enum", "export",
+    "extends", "false", "final", "finally", "for", "fun", "function", "if", "implements", "import", "in", "interface", "is",
+    "let", "new", "null", "object", "override", "package", "private", "protected", "public", "return", "static", "super",
+    "switch", "this", "throw", "true", "try", "typeof", "val", "var", "void", "when", "while", "with", "yield", "from", "async",
+    "await", "None", "True", "False", "elif", "lambda", "pass", "raise", "self", "struct", "impl", "fn", "mut", "pub", "use",
+    "mod", "go", "func", "type", "select", "where", "and", "or", "not", "SELECT", "FROM", "WHERE", "INSERT", "UPDATE", "DELETE",
+    "CREATE", "TABLE", "JOIN", "ORDER", "GROUP", "BY", "INTO", "VALUES", "echo", "fi", "then", "esac", "done", "include",
+    "namespace", "using", "int", "long", "float", "double", "boolean", "char", "string", "String", "Int", "Long", "Boolean"
+)
+
+private fun readHead(file: File, maxChars: Int): String = try {
+    file.bufferedReader().use { r ->
+        val buf = CharArray(maxChars)
+        var total = 0
+        while (total < maxChars) {
+            val n = r.read(buf, total, maxChars - total)
+            if (n <= 0) break
+            total += n
+        }
+        String(buf, 0, total)
+    }
+} catch (_: Exception) { "" }
+
+private fun decodeSampledBytes(bytes: ByteArray, target: Int): Bitmap? {
+    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+    var sample = 1
+    while (o.outWidth > 0 && o.outWidth / sample > target * 2) sample *= 2
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+}
+
+internal fun resolveZipPath(baseDir: String, rel: String): String {
+    val parts = ArrayList<String>()
+    if (baseDir.isNotEmpty()) parts.addAll(baseDir.split('/').filter { it.isNotEmpty() })
+    for (seg in rel.split('/')) {
+        when (seg) {
+            "", "." -> {}
+            ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.size - 1)
+            else -> parts.add(seg)
+        }
+    }
+    return parts.joinToString("/")
+}
+
+internal class SubtitleCue(val start: String, val end: String, val body: String)
+
+internal fun parseSubtitleCues(text: String): List<SubtitleCue> {
+    fun clock(v: String) = v.trim().substringBefore(" ").substringBefore(",").substringBefore(".")
+    val out = ArrayList<SubtitleCue>()
+    for (block in text.replace("\r", "").split(Regex("\n\\s*\n"))) {
+        val ls = block.lines().filter { it.isNotBlank() }
+        val ti = ls.indexOfFirst { it.contains("-->") }
+        if (ti < 0) continue
+        val start = clock(ls[ti].substringBefore("-->"))
+        val end = clock(ls[ti].substringAfter("-->"))
+        val body = ls.drop(ti + 1).joinToString(" ").replace(Regex("<[^>]+>"), "").trim()
+        out.add(SubtitleCue(start, end, body))
+    }
+    return out
+}
+
+internal fun parseVcardSummaries(text: String): Pair<Int, List<String>> {
+    val cards = text.replace("\r", "").split("BEGIN:VCARD").drop(1)
+    val summaries = cards.take(6).map { c ->
+        fun field(name: String): String =
+            c.lines().firstOrNull { it.uppercase().startsWith(name) }?.substringAfter(":")?.trim().orEmpty()
+        val fn = field("FN").ifEmpty { field("N").replace(";", " ").trim() }
+        listOf(fn, field("TEL"), field("EMAIL"), field("ORG").replace(";", " ").trim()).filter { it.isNotEmpty() }.joinToString(" · ")
+    }
+    return cards.size to summaries
+}
+
+internal fun icsDate(v: String): String {
+    val d = v.trim()
+    if (d.length < 8 || !d.take(8).all { it.isDigit() }) return d
+    val date = "${d.substring(0, 4)}-${d.substring(4, 6)}-${d.substring(6, 8)}"
+    return if (d.length >= 13 && d[8] == 'T') "$date ${d.substring(9, 11)}:${d.substring(11, 13)}" else date
+}
+
+internal fun parseIcsSummaries(text: String): Pair<Int, List<String>> {
+    val events = text.replace("\r\n ", "").replace("\n ", "").replace("\r", "").split("BEGIN:VEVENT").drop(1)
+    val summaries = events.take(6).map { e ->
+        fun field(name: String): String =
+            e.lines().firstOrNull { it.startsWith(name) }?.substringAfter(":")?.trim().orEmpty()
+        val start = e.lines().firstOrNull { it.startsWith("DTSTART") }?.substringAfterLast(":")?.let { icsDate(it) }.orEmpty()
+        val loc = field("LOCATION")
+        listOf(start, field("SUMMARY").ifEmpty { "(tanpa judul)" }, loc).filter { it.isNotEmpty() }.joinToString(" · ")
+    }
+    return events.size to summaries
+}
+
+internal fun hexDump(bytes: ByteArray, n: Int, perLine: Int = 8): String {
+    val sb = StringBuilder()
+    var off = 0
+    while (off < n) {
+        val end = minOf(off + perLine, n)
+        sb.append("%04X  ".format(off))
+        for (i in off until off + perLine) {
+            if (i < end) sb.append("%02X ".format(bytes[i])) else sb.append("   ")
+        }
+        sb.append(' ')
+        for (i in off until end) {
+            val c = bytes[i].toInt() and 0xFF
+            sb.append(if (c in 32..126) c.toChar() else '.')
+        }
+        sb.append('\n')
+        off += perLine
+    }
+    return sb.toString().trimEnd()
+}
+
+private fun nextNonSpace(text: String, from: Int): Char? {
+    var i = from
+    while (i < text.length && text[i].isWhitespace()) i++
+    return if (i < text.length) text[i] else null
+}
+
+private fun highlightJson(text: String): AnnotatedString = buildAnnotatedString {
+    append(text)
+    Regex("\"(?:\\\\.|[^\"\\\\])*\"|-?\\b\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?\\b|\\b(?:true|false|null)\\b").findAll(text).forEach { m ->
+        val v = m.value
+        val color = when {
+            v.startsWith("\"") -> if (nextNonSpace(text, m.range.last + 1) == ':') C_TAG else C_STRING
+            v == "true" || v == "false" || v == "null" -> C_KEYWORD
+            else -> C_NUMBER
+        }
+        addStyle(SpanStyle(color = color), m.range.first, m.range.last + 1)
+    }
+}
+
+private fun highlightXml(text: String): AnnotatedString = buildAnnotatedString {
+    append(text)
+    Regex("<!--.*?-->|<[^>]+>", RegexOption.DOT_MATCHES_ALL).findAll(text).forEach { m ->
+        if (m.value.startsWith("<!--")) {
+            addStyle(SpanStyle(color = C_COMMENT), m.range.first, m.range.last + 1)
+        } else {
+            addStyle(SpanStyle(color = C_TAG), m.range.first, m.range.last + 1)
+            Regex("\"[^\"]*\"|'[^']*'").findAll(m.value).forEach { q ->
+                addStyle(SpanStyle(color = C_STRING), m.range.first + q.range.first, m.range.first + q.range.last + 1)
+            }
+        }
+    }
+}
+
+private fun highlightCode(text: String, ext: String): AnnotatedString = buildAnnotatedString {
+    append(text)
+    val comment = when {
+        ext in HASH_COMMENT_EXT -> "#[^\\n]*"
+        ext == "sql" || ext == "lua" -> "--[^\\n]*|/\\*.*?\\*/"
+        else -> "//[^\\n]*|/\\*.*?\\*/"
+    }
+    val re = Regex(
+        "($comment)|\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'|\\b\\d+(?:\\.\\d+)?\\b|\\b[A-Za-z_]\\w*\\b",
+        RegexOption.DOT_MATCHES_ALL
+    )
+    re.findAll(text).forEach { m ->
+        val v = m.value
+        val color = when {
+            m.groups[1] != null -> C_COMMENT
+            v.startsWith("\"") || v.startsWith("'") -> C_STRING
+            v[0].isDigit() -> C_NUMBER
+            v in CODE_KEYWORDS -> C_KEYWORD
+            else -> null
+        }
+        if (color != null) addStyle(SpanStyle(color = color), m.range.first, m.range.last + 1)
+    }
+}
+
+private val MD_INLINE = Regex("\\*\\*([^*]+)\\*\\*|\\*([^*]+)\\*|`([^`]+)`|\\[([^\\]]+)\\]\\(([^)]+)\\)")
+private val MD_RULE = Regex("^(-{3,}|\\*{3,}|_{3,})$")
+
+private fun AnnotatedString.Builder.appendInline(t: String) {
+    var last = 0
+    MD_INLINE.findAll(t).forEach { m ->
+        if (m.range.first > last) append(t.substring(last, m.range.first))
+        when {
+            m.groups[1] != null -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(m.groupValues[1]) }
+            m.groups[2] != null -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(m.groupValues[2]) }
+            m.groups[3] != null -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = Color(0x33888888))) { append(m.groupValues[3]) }
+            else -> withStyle(SpanStyle(color = C_NUMBER, textDecoration = TextDecoration.Underline)) { append(m.groupValues[4]) }
+        }
+        last = m.range.last + 1
+    }
+    if (last < t.length) append(t.substring(last))
+}
+
+private fun renderMarkdown(src: String): AnnotatedString = buildAnnotatedString {
+    var inFence = false
+    for (raw in src.lineSequence()) {
+        val line = raw.trimEnd()
+        if (line.trimStart().startsWith("```")) { inFence = !inFence; continue }
+        if (inFence) {
+            withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = Color(0x22888888))) { append(line) }
+            append("\n")
+            continue
+        }
+        val trimmed = line.trimStart()
+        when {
+            trimmed.startsWith("#") -> {
+                val lvl = trimmed.takeWhile { it == '#' }.length.coerceIn(1, 6)
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = (20 - lvl * 2).sp)) { appendInline(trimmed.drop(lvl).trim()) }
+                append("\n")
+            }
+            trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("+ ") -> {
+                append("  • "); appendInline(trimmed.drop(2)); append("\n")
+            }
+            trimmed.startsWith(">") -> withStyle(SpanStyle(fontStyle = FontStyle.Italic, color = C_COMMENT)) {
+                append("▎ "); appendInline(trimmed.drop(1).trim()); append("\n")
+            }
+            MD_RULE.matches(trimmed) -> append("────────────\n")
+            else -> { appendInline(line); append("\n") }
+        }
+    }
+}
+
+private fun collectXmlText(stream: java.io.InputStream, paraTags: Set<String>, textTags: Set<String>?, limit: Int): String {
+    val p = xmlParser(stream)
+    val sb = StringBuilder()
+    var paraDepth = 0
+    var inText = false
+    var ev = p.eventType
+    while (ev != XmlPullParser.END_DOCUMENT && sb.length < limit) {
+        when (ev) {
+            XmlPullParser.START_TAG -> {
+                val n = p.name
+                if (n in paraTags) paraDepth++
+                else if (textTags != null && n in textTags) inText = true
+                else if (n == "w:tab") sb.append('\t')
+                else if (n == "w:br" || n == "text:line-break") sb.append('\n')
+            }
+            XmlPullParser.TEXT -> {
+                if (textTags == null) { if (paraDepth > 0) sb.append(p.text) } else if (inText) sb.append(p.text)
+            }
+            XmlPullParser.END_TAG -> {
+                val n = p.name
+                if (n in paraTags) {
+                    paraDepth = (paraDepth - 1).coerceAtLeast(0)
+                    if ((textTags != null || paraDepth == 0) && sb.isNotEmpty() && sb[sb.length - 1] != '\n') sb.append('\n')
+                } else if (textTags != null && n in textTags) inText = false
+            }
+        }
+        ev = p.next()
+    }
+    return sb.toString()
+}
+
+private fun previewPdf(file: File): RichPreview {
+    return try {
+        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+            val renderer = PdfRenderer(pfd)
+            try {
+                val pages = renderer.pageCount
+                if (pages == 0) return@use RichPreview(note = "PDF tidak memiliki halaman.")
+                val page = renderer.openPage(0)
+                try {
+                    var w = 600
+                    var h = (w.toFloat() * page.height / page.width).toInt().coerceAtLeast(1)
+                    if (h > 1000) { w = (w * 1000f / h).toInt().coerceAtLeast(1); h = 1000 }
+                    val bm = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    bm.eraseColor(0xFFFFFFFF.toInt())
+                    page.render(bm, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    RichPreview(bitmap = bm, facts = listOf("Halaman" to "$pages"))
+                } finally { page.close() }
+            } finally { renderer.close() }
+        }
+    } catch (_: SecurityException) {
+        RichPreview(note = "PDF dilindungi password, pratinjau tidak tersedia.")
+    }
+}
+
+private fun previewAudio(file: File): RichPreview {
+    val mmr = MediaMetadataRetriever()
+    try {
+        mmr.setDataSource(file.absolutePath)
+        fun md(key: Int): String? = mmr.extractMetadata(key)?.takeIf { it.isNotBlank() }
+        val cover = mmr.embeddedPicture?.let { decodeSampledBytes(it, 512) }
+        val facts = mutableListOf<Pair<String, String>>()
+        md(MediaMetadataRetriever.METADATA_KEY_TITLE)?.let { facts.add("Judul" to it) }
+        md(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.let { facts.add("Artis" to it) }
+        md(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.let { facts.add("Album" to it) }
+        md(MediaMetadataRetriever.METADATA_KEY_GENRE)?.let { facts.add("Genre" to it) }
+        md(MediaMetadataRetriever.METADATA_KEY_YEAR)?.let { facts.add("Tahun" to it) }
+        md(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.let { facts.add("Durasi" to formatDuration(it.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())) }
+        md(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull()?.let { facts.add("Bitrate" to "${it / 1000} kbps") }
+        return RichPreview(bitmap = cover, facts = facts)
+    } finally {
+        try { mmr.release() } catch (_: Exception) {}
+    }
+}
+
+private suspend fun previewArchive(file: File): RichPreview {
+    val (entries, locked) = listArchiveEntries(file, null)
+    if (locked) return RichPreview(note = "Arsip dilindungi password. Buka arsip untuk memasukkan password.")
+    if (entries.isEmpty()) return RichPreview(note = "Arsip kosong atau tidak dapat dibaca (mis. RAR5 belum didukung).")
+    val dirs = entries.count { it.isDirectory }
+    val total = entries.filter { !it.isDirectory }.sumOf { it.size }
+    val top = LinkedHashMap<String, Boolean>()
+    entries.forEach { e ->
+        val clean = e.name.trim('/')
+        if (clean.isEmpty()) return@forEach
+        val first = clean.substringBefore('/')
+        val isDir = e.isDirectory || clean.contains('/')
+        top[first] = (top[first] ?: false) || isDir
+    }
+    val lines = top.entries.take(15).map { (n, isDir) -> if (isDir) "▸ $n/" else "· $n" } +
+        (if (top.size > 15) listOf("… dan ${top.size - 15} lainnya") else emptyList())
+    return RichPreview(
+        lines = lines, linesTitle = "Isi (tingkat atas)",
+        facts = listOf("Item" to "${entries.size} (${entries.size - dirs} file, $dirs folder)", "Ukuran asli" to formatSize(total))
+    )
+}
+
+private fun previewApk(context: Context, file: File): RichPreview {
+    val pm = context.packageManager
+    val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) pm.getPackageArchiveInfo(file.absolutePath, PackageManager.PackageInfoFlags.of(0))
+    else @Suppress("DEPRECATION") pm.getPackageArchiveInfo(file.absolutePath, 0)
+    if (info == null) return RichPreview(note = "APK tidak valid atau rusak.")
+    val ai = info.applicationInfo ?: return RichPreview(facts = listOf("Package" to (info.packageName ?: "-")))
+    ai.sourceDir = file.absolutePath
+    ai.publicSourceDir = file.absolutePath
+    val label = try { pm.getApplicationLabel(ai).toString() } catch (_: Exception) { file.nameWithoutExtension }
+    val icon = try { ai.loadIcon(pm).toBitmap(128, 128) } catch (_: Exception) { null }
+    val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+    val facts = mutableListOf("Package" to (info.packageName ?: "-"), "Versi" to "${info.versionName ?: "-"} ($code)")
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) facts.add("Min SDK" to "${ai.minSdkVersion}")
+    facts.add("Target SDK" to "${ai.targetSdkVersion}")
+    return RichPreview(bitmap = icon, title = label, facts = facts)
+}
+
+private fun previewSvg(file: File): RichPreview {
+    if (file.length() > 5_000_000L) return RichPreview(note = "SVG terlalu besar untuk pratinjau.")
+    val svg = FileInputStream(file).use { SVG.getFromInputStream(it) }
+    val dw = svg.documentWidth
+    val dh = svg.documentHeight
+    val ratio = if (dw > 0f && dh > 0f) dh / dw else {
+        val vb = svg.documentViewBox
+        if (vb != null && vb.width() > 0f) vb.height() / vb.width() else 1f
+    }
+    val w = 512
+    val h = (w * ratio).toInt().coerceIn(32, 1024)
+    val bm = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bm)
+    canvas.drawColor(0xFFFFFFFF.toInt())
+    canvas.drawPicture(svg.renderToPicture(w, h))
+    return RichPreview(bitmap = bm, facts = listOf("Format" to "SVG (vektor)"))
+}
+
+private fun previewOffice(file: File, ext: String): RichPreview {
+    ZipFile(file).use { zf ->
+        val thumbEntry = listOf("docProps/thumbnail.jpeg", "docProps/thumbnail.png", "Thumbnails/thumbnail.png", "Thumbnails/thumbnail.jpg")
+            .firstNotNullOfOrNull { zf.getEntry(it) }
+        val thumb = thumbEntry?.takeIf { it.size in 1..8_000_000L }?.let { e -> zf.getInputStream(e).use { decodeSampledBytes(it.readBytes(), 512) } }
+        val facts = mutableListOf<Pair<String, String>>()
+        val text = when (ext) {
+            "docx" -> zf.getEntry("word/document.xml")?.let { e -> zf.getInputStream(e).use { collectXmlText(it, setOf("w:p"), setOf("w:t"), 1200) } }
+            "pptx" -> {
+                val slides = zf.entries().asSequence().map { it.name }
+                    .filter { Regex("ppt/slides/slide\\d+\\.xml").matches(it) }
+                    .sortedBy { Regex("\\d+").find(it.substringAfterLast('/'))!!.value.toInt() }.toList()
+                facts.add("Slide" to "${slides.size}")
+                slides.take(3).mapIndexed { i, name ->
+                    val body = zf.getInputStream(zf.getEntry(name)).use { collectXmlText(it, setOf("a:p"), setOf("a:t"), 500) }.trim()
+                    "— Slide ${i + 1} —\n$body"
+                }.joinToString("\n\n")
+            }
+            else -> zf.getEntry("content.xml")?.let { e -> zf.getInputStream(e).use { collectXmlText(it, setOf("text:p", "text:h"), null, 1200) } }
+        }?.trim().orEmpty()
+        facts.add("Jenis" to when (ext) { "docx" -> "Dokumen Word"; "pptx" -> "Presentasi PowerPoint"; "odt" -> "Dokumen OpenDocument"; else -> "Presentasi OpenDocument" })
+        return RichPreview(
+            bitmap = thumb, text = text.ifEmpty { null }, facts = facts,
+            note = if (text.isEmpty() && thumb == null) "Tidak ada teks yang bisa ditampilkan." else null
+        )
+    }
+}
+
+private fun previewFont(file: File): RichPreview {
+    val tf = android.graphics.Typeface.createFromFile(file)
+    return RichPreview(typeface = tf, facts = listOf("Format" to file.extension.uppercase()))
+}
+
+private fun previewEpub(file: File): RichPreview {
+    ZipFile(file).use { zf ->
+        val container = zf.getEntry("META-INF/container.xml") ?: return RichPreview(note = "EPUB tidak valid.")
+        var opfPath: String? = null
+        zf.getInputStream(container).use { s ->
+            val p = xmlParser(s)
+            var ev = p.eventType
+            while (ev != XmlPullParser.END_DOCUMENT && opfPath == null) {
+                if (ev == XmlPullParser.START_TAG && p.name == "rootfile") opfPath = p.getAttributeValue(null, "full-path")
+                ev = p.next()
+            }
+        }
+        val opf = opfPath ?: return RichPreview(note = "EPUB tidak valid.")
+        val opfEntry = zf.getEntry(opf) ?: return RichPreview(note = "EPUB tidak valid.")
+        val dir = opf.substringBeforeLast('/', "")
+        var title: String? = null
+        var author: String? = null
+        var lang: String? = null
+        var publisher: String? = null
+        var coverId: String? = null
+        class Item(val id: String, val href: String, val props: String)
+        val items = ArrayList<Item>()
+        zf.getInputStream(opfEntry).use { s ->
+            val p = xmlParser(s)
+            var ev = p.eventType
+            while (ev != XmlPullParser.END_DOCUMENT) {
+                if (ev == XmlPullParser.START_TAG) {
+                    when (p.name) {
+                        "dc:title", "title" -> if (title == null) title = p.nextText().trim()
+                        "dc:creator", "creator" -> if (author == null) author = p.nextText().trim()
+                        "dc:language", "language" -> if (lang == null) lang = p.nextText().trim()
+                        "dc:publisher", "publisher" -> if (publisher == null) publisher = p.nextText().trim()
+                        "meta" -> if (p.getAttributeValue(null, "name") == "cover") coverId = p.getAttributeValue(null, "content")
+                        "item" -> items.add(Item(p.getAttributeValue(null, "id") ?: "", p.getAttributeValue(null, "href") ?: "", p.getAttributeValue(null, "properties") ?: ""))
+                    }
+                }
+                ev = p.next()
+            }
+        }
+        val coverItem = items.firstOrNull { it.props.contains("cover-image") } ?: items.firstOrNull { it.id == coverId }
+        val cover = coverItem?.let { ci ->
+            val path = resolveZipPath(dir, android.net.Uri.decode(ci.href))
+            zf.getEntry(path)?.takeIf { it.size in 1..8_000_000L }?.let { e -> zf.getInputStream(e).use { decodeSampledBytes(it.readBytes(), 512) } }
+        }
+        val facts = mutableListOf<Pair<String, String>>()
+        author?.takeIf { it.isNotEmpty() }?.let { facts.add("Penulis" to it) }
+        publisher?.takeIf { it.isNotEmpty() }?.let { facts.add("Penerbit" to it) }
+        lang?.takeIf { it.isNotEmpty() }?.let { facts.add("Bahasa" to it) }
+        return RichPreview(bitmap = cover, title = title?.takeIf { it.isNotEmpty() } ?: file.nameWithoutExtension, facts = facts)
+    }
+}
+
+private fun previewMarkdown(file: File): RichPreview =
+    RichPreview(styled = renderMarkdown(readHead(file, 4000)), editable = true)
+
+private fun previewJson(file: File): RichPreview {
+    val raw = readHead(file, 200_000)
+    val big = file.length() > 200_000L
+    val t = raw.trim()
+    val root: Any? = if (big) null else try { if (t.startsWith("[")) JSONArray(t) else JSONObject(t) } catch (_: Exception) { null }
+    val pretty = when (root) {
+        is JSONObject -> root.toString(2).replace("\\/", "/")
+        is JSONArray -> root.toString(2).replace("\\/", "/")
+        else -> raw
+    }
+    val facts = mutableListOf<Pair<String, String>>()
+    when (root) {
+        is JSONObject -> facts.add("Struktur" to "Objek (${root.length()} kunci)")
+        is JSONArray -> facts.add("Struktur" to "Array (${root.length()} elemen)")
+        else -> facts.add("Struktur" to if (big) "File besar, ditampilkan apa adanya" else "Bukan JSON valid")
+    }
+    return RichPreview(styled = highlightJson(pretty.take(5000)), monospace = true, editable = true, facts = facts)
+}
+
+private fun previewCode(file: File, ext: String): RichPreview {
+    val head = readHead(file, 6000)
+    val styled = if (ext in XML_EXT) highlightXml(head) else highlightCode(head, ext)
+    return RichPreview(styled = styled, monospace = true, editable = true, facts = listOf("Bahasa" to ext.uppercase()))
+}
+
+private fun previewSubtitle(file: File): RichPreview {
+    val cues = parseSubtitleCues(readHead(file, 200_000))
+    if (cues.isEmpty()) return RichPreview(note = "Tidak ada baris subtitle yang dikenali.", editable = true)
+    val count = if (file.length() > 200_000L) "${cues.size}+" else "${cues.size}"
+    return RichPreview(
+        lines = cues.take(10).map { "${it.start}  ${it.body}" }, linesTitle = "Subtitle awal", editable = true,
+        facts = listOf("Jumlah baris" to count, "Berakhir pada" to cues.last().end)
+    )
+}
+
+private fun previewVcard(file: File): RichPreview {
+    val (count, lines) = parseVcardSummaries(readHead(file, 200_000))
+    if (count == 0) return RichPreview(note = "Tidak ada kontak yang dikenali.", editable = true)
+    return RichPreview(lines = lines, linesTitle = "Kontak", facts = listOf("Jumlah kontak" to "$count"), editable = true)
+}
+
+private fun previewIcs(file: File): RichPreview {
+    val (count, lines) = parseIcsSummaries(readHead(file, 200_000))
+    if (count == 0) return RichPreview(note = "Tidak ada acara yang dikenali.", editable = true)
+    return RichPreview(lines = lines, linesTitle = "Acara", facts = listOf("Jumlah acara" to "$count"), editable = true)
+}
+
+private fun previewSqlite(file: File): RichPreview {
+    val db = try {
+        SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
+    } catch (_: Exception) {
+        return RichPreview(note = "Bukan database SQLite, atau terenkripsi.")
+    }
+    try {
+        val tables = ArrayList<String>()
+        db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name", null).use { c ->
+            while (c.moveToNext()) tables.add(c.getString(0))
+        }
+        fun q(name: String) = "\"" + name.replace("\"", "\"\"") + "\""
+        val lines = tables.take(25).map { t ->
+            val n = try { db.rawQuery("SELECT COUNT(*) FROM ${q(t)}", null).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L } } catch (_: Exception) { -1L }
+            if (n >= 0) "$t  ($n baris)" else t
+        }
+        var rows: List<List<String>>? = null
+        tables.firstOrNull()?.let { t ->
+            db.rawQuery("SELECT * FROM ${q(t)} LIMIT 6", null).use { c ->
+                val cols = minOf(c.columnCount, 6)
+                val out = ArrayList<List<String>>()
+                out.add(c.columnNames.take(cols))
+                while (c.moveToNext()) {
+                    out.add((0 until cols).map { i -> try { c.getString(i) ?: "NULL" } catch (_: Exception) { "‹blob›" } })
+                }
+                rows = out
+            }
+        }
+        return RichPreview(
+            lines = lines, linesTitle = "Tabel", table = rows,
+            facts = listOf("Jumlah tabel" to "${tables.size}"),
+            note = if (tables.isEmpty()) "Database tidak memiliki tabel." else null
+        )
+    } catch (_: Exception) {
+        return RichPreview(note = "Database tidak dapat dibaca.")
+    } finally {
+        try { db.close() } catch (_: Exception) {}
+    }
+}
+
+private fun previewHex(file: File): RichPreview? {
+    if (file.length() == 0L) return null
+    val buf = ByteArray(128)
+    val n = FileInputStream(file).use { it.read(buf) }
+    if (n <= 0) return null
+    return RichPreview(
+        text = hexDump(buf, n), monospace = true,
+        facts = listOf("Pratinjau" to "Hex, ${n} byte pertama")
+    )
+}
+
+suspend fun buildMediaFacts(file: File): RichPreview? = withContext(Dispatchers.IO) {
+    try {
+        if (isImageFile(file)) {
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, o)
+            if (o.outWidth > 0) RichPreview(facts = listOf("Resolusi" to "${o.outWidth} × ${o.outHeight}")) else null
+        } else {
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(file.absolutePath)
+                val facts = mutableListOf<Pair<String, String>>()
+                val w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                val h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                if (w != null && h != null) facts.add("Resolusi" to "$w × $h")
+                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                    ?.let { facts.add("Durasi" to formatDuration(it.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())) }
+                if (facts.isEmpty()) null else RichPreview(facts = facts)
+            } finally {
+                try { mmr.release() } catch (_: Exception) {}
+            }
+        }
+    } catch (_: Exception) { null }
+}
+
+suspend fun buildRichPreview(context: Context, file: File): RichPreview? = withContext(Dispatchers.IO) {
+    if (!file.isFile) return@withContext null
+    val ext = file.extension.lowercase()
+    try {
+        when {
+            ext == "pdf" -> previewPdf(file)
+            isAudioFile(file) -> previewAudio(file)
+            isArchiveFile(file) -> previewArchive(file)
+            ext == "apk" -> previewApk(context, file)
+            ext == "svg" -> previewSvg(file)
+            ext == "docx" || ext == "pptx" || ext == "odt" || ext == "odp" -> previewOffice(file, ext)
+            ext == "ttf" || ext == "otf" -> previewFont(file)
+            ext == "epub" -> previewEpub(file)
+            ext == "md" || ext == "markdown" -> previewMarkdown(file)
+            ext == "json" -> previewJson(file)
+            ext == "srt" || ext == "vtt" -> previewSubtitle(file)
+            ext == "vcf" -> previewVcard(file)
+            ext == "ics" -> previewIcs(file)
+            ext == "db" || ext == "sqlite" || ext == "sqlite3" || ext == "db3" -> previewSqlite(file)
+            ext in XML_EXT || ext in CODE_EXT -> previewCode(file, ext)
+            isTextFile(file) -> null
+            else -> previewHex(file)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        RichPreview(note = "Pratinjau tidak dapat dibuat untuk file ini.")
+    }
+}
+
+@Composable
+fun PreviewTableView(rows: List<List<String>>, borderColor: Color) {
+    Column(
+        modifier = Modifier.fillMaxWidth().heightIn(max = 200.dp).clip(RoundedCornerShape(6.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f))
+            .horizontalScroll(rememberScrollState()).padding(6.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        rows.forEachIndexed { idx, row ->
+            Row(
+                modifier = Modifier.background(if (idx == 0) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent).padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                row.forEach { cell ->
+                    Text(
+                        cell, fontSize = 10.sp, fontWeight = if (idx == 0) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(min = 56.dp, max = 140.dp).padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            HorizontalDivider(color = borderColor.copy(alpha = 0.45f))
+        }
+    }
+}
+
+@Composable
+fun RichPreviewBody(r: RichPreview, file: File, borderColor: Color, onEditText: (File) -> Unit) {
+    val soft = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        r.bitmap?.let {
+            Image(it.asImageBitmap(), file.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().heightIn(max = 240.dp).clip(RoundedCornerShape(8.dp)))
+        }
+        r.title?.let { Text(it, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+        r.typeface?.let { tf ->
+            val ff = FontFamily(tf)
+            Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f), shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("The quick brown fox jumps over the lazy dog", fontFamily = ff, fontSize = 16.sp)
+                    Text("ABCDEFGHIJKLMNOPQRSTUVWXYZ", fontFamily = ff, fontSize = 14.sp)
+                    Text("abcdefghijklmnopqrstuvwxyz", fontFamily = ff, fontSize = 14.sp)
+                    Text("0123456789 !?@#%&*()", fontFamily = ff, fontSize = 14.sp)
+                }
+            }
+        }
+        r.styled?.let {
+            Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f), shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth()) {
+                Text(it, fontSize = 11.sp, fontFamily = if (r.monospace) FontFamily.Monospace else null, modifier = Modifier.padding(8.dp))
+            }
+        }
+        r.text?.let {
+            Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f), shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth()) {
+                Text(it, fontSize = if (r.monospace) 9.sp else 11.sp, fontFamily = if (r.monospace) FontFamily.Monospace else null, modifier = Modifier.padding(8.dp))
+            }
+        }
+        if (r.lines.isNotEmpty()) {
+            r.linesTitle?.let { Text(it, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = soft) }
+            r.lines.forEach { Text(it, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        }
+        r.table?.let { if (it.isNotEmpty()) PreviewTableView(it, borderColor) }
+        r.note?.let { Text(it, fontSize = 11.sp, color = soft) }
+        if (r.editable) TextButton(onClick = { onEditText(file) }) { Text("Edit di Built-in Editor", fontSize = 12.sp) }
     }
 }
 
 fun getFileIconAndTint(file: File): Pair<ImageVector, Color> {
     if (file.isDirectory) return Icons.Rounded.Folder to Color(0xFFFFCA28)
     return when (file.extension.lowercase()) {
+        "ttf", "otf" -> Icons.Rounded.TextFields to Color(0xFF455A64)
+        "srt", "vtt" -> Icons.Rounded.Subtitles to Color(0xFF00897B)
+        "vcf" -> Icons.Rounded.Contacts to Color(0xFF5C6BC0)
+        "ics" -> Icons.Rounded.Event to Color(0xFFD81B60)
         "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz" -> Icons.Rounded.FolderZip to Color(0xFF7B1FA2)
         "pdf" -> Icons.Rounded.PictureAsPdf to Color(0xFFD32F2F)
         "doc", "docx", "rtf", "odt" -> Icons.Rounded.Article to Color(0xFF1976D2)
@@ -4164,7 +4869,11 @@ fun isImageFile(file: File): Boolean = file.isFile && file.extension.lowercase()
 fun isSpreadsheetFile(file: File): Boolean = file.isFile && file.extension.lowercase() in setOf("xlsx", "xls", "csv")
 fun isVideoFile(file: File): Boolean = file.isFile && file.extension.lowercase() in setOf("mp4", "mkv", "avi", "mov", "webm")
 fun isAudioFile(file: File): Boolean = file.isFile && file.extension.lowercase() in setOf("mp3", "wav", "m4a", "flac", "ogg")
-fun isTextFile(file: File): Boolean = file.isFile && file.extension.lowercase() in setOf("txt", "md", "json", "xml", "kt", "java", "html", "css", "js", "csv", "log", "ini", "gradle")
+fun isTextFile(file: File): Boolean = file.isFile && file.extension.lowercase() in setOf(
+    "txt", "md", "markdown", "json", "xml", "kt", "kts", "java", "html", "htm", "xhtml", "css", "js", "ts", "tsx", "jsx", "vue",
+    "csv", "log", "ini", "conf", "cfg", "properties", "gradle", "yaml", "yml", "toml", "sh", "bat", "py", "rb",
+    "c", "cpp", "h", "hpp", "cs", "go", "rs", "php", "sql", "swift", "dart", "lua", "srt", "vtt", "vcf", "ics", "tex"
+)
 
 suspend fun downloadFromUrl(urlStr: String, dest: File): Boolean = withContext(Dispatchers.IO) {
     val tmp = File(dest.parentFile, dest.name + ".part")

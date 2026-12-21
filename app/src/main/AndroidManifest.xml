@@ -62,7 +62,23 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|uiMode"
             android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+            <!-- Ukuran jendela bawaan di mode freeform / desktop (Samsung DeX, ChromeOS, Android 14+ desktop) -->
+            <layout
+                android:defaultWidth="900dp"
+                android:defaultHeight="640dp"
+                android:gravity="center"
+                android:minWidth="320dp"
+                android:minHeight="400dp" />
+
+            <!-- Izinkan beberapa jendela aplikasi sekaligus (menu "Jendela baru") -->
+            <property
+                android:name="android.window.PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI"
+                android:value="true" />
+
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

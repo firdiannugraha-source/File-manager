@@ -5,7 +5,7 @@
 
 
 
-> **A Windows Explorer–inspired Android file manager** built for tablets, touchscreens, and desktop environments (Samsung DeX, ChromeOS, and Android 14+ freeform windows) with full keyboard and mouse support.
+> **A Dekstop Explorer–inspired Android file manager** built for tablets, touchscreens, and desktop environments (Samsung DeX, ChromeOS, and Android 14+ freeform windows) with full keyboard and mouse support.
 
 ---
 

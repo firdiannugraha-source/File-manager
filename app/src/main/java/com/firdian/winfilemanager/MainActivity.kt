@@ -1,6 +1,13 @@
 package com.firdian.winfilemanager
 
 import android.Manifest
+import androidx.lifecycle.lifecycleScope
+import androidx.core.graphics.drawable.IconCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.compose.ui.platform.LocalView
+import android.view.View
+import android.view.DragEvent
 import com.caverock.androidsvg.SVG
 import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.ui.text.style.TextDecoration
@@ -508,6 +515,184 @@ suspend fun compressToSevenZip(files: List<File>, outputFile: File, onProgress: 
     }
 }
 
+const val ACTION_OPEN_DIR = "com.firdian.winfilemanager.action.OPEN_DIR"
+const val EXTRA_OPEN_DIR = "open_dir"
+const val EXTRA_NEW_WINDOW = "new_window"
+private const val KEY_KEY_BINDINGS = "pref_key_bindings"
+private const val KEY_CONFIRM_DELETE = "pref_confirm_delete"
+private const val KEY_DRAG_IN = "pref_drag_in"
+private const val KEY_DYNAMIC_SHORTCUTS = "pref_dynamic_shortcuts"
+
+/** Penanda drag yang berasal dari aplikasi ini sendiri (supaya tidak menyalin file ke dirinya sendiri). */
+val DRAG_OUT_TOKEN = Any()
+
+data class KeyBinding(val keyCode: Int, val ctrl: Boolean = false, val shift: Boolean = false, val alt: Boolean = false)
+
+enum class ShortcutAction(val label: String, val default: KeyBinding) {
+    COPY("Salin", KeyBinding(android.view.KeyEvent.KEYCODE_C, ctrl = true)),
+    CUT("Potong", KeyBinding(android.view.KeyEvent.KEYCODE_X, ctrl = true)),
+    PASTE("Tempel", KeyBinding(android.view.KeyEvent.KEYCODE_V, ctrl = true)),
+    SELECT_ALL("Pilih semua", KeyBinding(android.view.KeyEvent.KEYCODE_A, ctrl = true)),
+    DELETE("Hapus ke Recycle Bin", KeyBinding(android.view.KeyEvent.KEYCODE_FORWARD_DEL)),
+    RENAME("Ganti nama", KeyBinding(android.view.KeyEvent.KEYCODE_F2)),
+    PROPERTIES("Properti", KeyBinding(android.view.KeyEvent.KEYCODE_ENTER, alt = true)),
+    REFRESH("Refresh", KeyBinding(android.view.KeyEvent.KEYCODE_F5)),
+    UNDO("Undo", KeyBinding(android.view.KeyEvent.KEYCODE_Z, ctrl = true)),
+    REDO("Redo", KeyBinding(android.view.KeyEvent.KEYCODE_Y, ctrl = true)),
+    FIND("Cari", KeyBinding(android.view.KeyEvent.KEYCODE_F, ctrl = true)),
+    GO_TO_PATH("Pergi ke path", KeyBinding(android.view.KeyEvent.KEYCODE_L, ctrl = true)),
+    PALETTE("Palet perintah", KeyBinding(android.view.KeyEvent.KEYCODE_P, ctrl = true, shift = true)),
+    COPY_PATH("Salin path", KeyBinding(android.view.KeyEvent.KEYCODE_C, ctrl = true, shift = true)),
+    FOLDER_FROM_SELECTION("Folder baru dari item terpilih", KeyBinding(android.view.KeyEvent.KEYCODE_N, ctrl = true, shift = true)),
+    SMART_EXTRACT("Ekstrak pintar", KeyBinding(android.view.KeyEvent.KEYCODE_E, ctrl = true, shift = true)),
+    TOGGLE_PREVIEW("Panel pratinjau", KeyBinding(android.view.KeyEvent.KEYCODE_SPACE)),
+    NEW_TAB("Tab baru", KeyBinding(android.view.KeyEvent.KEYCODE_T, ctrl = true)),
+    CLOSE_TAB("Tutup tab", KeyBinding(android.view.KeyEvent.KEYCODE_W, ctrl = true)),
+    REOPEN_TAB("Buka kembali tab ditutup", KeyBinding(android.view.KeyEvent.KEYCODE_T, ctrl = true, shift = true)),
+    NEW_WINDOW("Jendela baru", KeyBinding(android.view.KeyEvent.KEYCODE_N, ctrl = true)),
+    BACK("Kembali", KeyBinding(android.view.KeyEvent.KEYCODE_DPAD_LEFT, alt = true)),
+    FORWARD("Maju", KeyBinding(android.view.KeyEvent.KEYCODE_DPAD_RIGHT, alt = true)),
+    UP("Naik satu folder", KeyBinding(android.view.KeyEvent.KEYCODE_DPAD_UP, alt = true)),
+    SETTINGS("Pengaturan", KeyBinding(android.view.KeyEvent.KEYCODE_COMMA, ctrl = true))
+}
+
+fun defaultBindings(): Map<ShortcutAction, KeyBinding> = ShortcutAction.values().associateWith { it.default }
+
+/** Format simpan: "AKSI=kode,ctrl,shift,alt;AKSI=..." (hanya yang berbeda dari bawaan). */
+internal fun encodeBindings(map: Map<ShortcutAction, KeyBinding>): String =
+    ShortcutAction.values().filter { map[it] != null && map[it] != it.default }.joinToString(";") { a ->
+        val b = map[a]!!
+        "${a.name}=${b.keyCode},${if (b.ctrl) 1 else 0},${if (b.shift) 1 else 0},${if (b.alt) 1 else 0}"
+    }
+
+internal fun parseBindings(raw: String): Map<ShortcutAction, KeyBinding> {
+    val out = LinkedHashMap<ShortcutAction, KeyBinding>()
+    ShortcutAction.values().forEach { out[it] = it.default }
+    raw.split(';').forEach { part ->
+        val kv = part.split('=')
+        if (kv.size != 2) return@forEach
+        val a = ShortcutAction.values().firstOrNull { it.name == kv[0].trim() } ?: return@forEach
+        val n = kv[1].split(',')
+        if (n.size != 4) return@forEach
+        val code = n[0].trim().toIntOrNull() ?: return@forEach
+        out[a] = KeyBinding(code, n[1].trim() == "1", n[2].trim() == "1", n[3].trim() == "1")
+    }
+    // Jika ada dua aksi dengan kombinasi sama (data rusak), aksi yang diubah dikembalikan ke bawaan.
+    val seen = HashSet<KeyBinding>()
+    ShortcutAction.values().forEach { a ->
+        val b = out[a]!!
+        if (!seen.add(b)) { out[a] = a.default; seen.add(a.default) }
+    }
+    return out
+}
+
+fun loadKeyBindings(context: Context): Map<ShortcutAction, KeyBinding> =
+    parseBindings(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_KEY_BINDINGS, "") ?: "")
+
+fun saveKeyBindings(context: Context, map: Map<ShortcutAction, KeyBinding>) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putString(KEY_KEY_BINDINGS, encodeBindings(map)).apply()
+}
+
+internal fun isModifierKeyCode(code: Int): Boolean = code in setOf(
+    android.view.KeyEvent.KEYCODE_CTRL_LEFT, android.view.KeyEvent.KEYCODE_CTRL_RIGHT,
+    android.view.KeyEvent.KEYCODE_SHIFT_LEFT, android.view.KeyEvent.KEYCODE_SHIFT_RIGHT,
+    android.view.KeyEvent.KEYCODE_ALT_LEFT, android.view.KeyEvent.KEYCODE_ALT_RIGHT,
+    android.view.KeyEvent.KEYCODE_META_LEFT, android.view.KeyEvent.KEYCODE_META_RIGHT,
+    android.view.KeyEvent.KEYCODE_CAPS_LOCK, android.view.KeyEvent.KEYCODE_SCROLL_LOCK, android.view.KeyEvent.KEYCODE_NUM_LOCK
+)
+
+/** Kombinasi tanpa Ctrl/Alt hanya boleh untuk F1-F12, Delete, dan Spasi (supaya tidak mengganggu pengetikan). */
+internal fun isAllowedBinding(b: KeyBinding): Boolean =
+    b.ctrl || b.alt || b.keyCode in android.view.KeyEvent.KEYCODE_F1..android.view.KeyEvent.KEYCODE_F12 ||
+        b.keyCode == android.view.KeyEvent.KEYCODE_FORWARD_DEL || b.keyCode == android.view.KeyEvent.KEYCODE_SPACE
+
+internal fun prettyKeyName(raw: String): String {
+    val n = raw.removePrefix("KEYCODE_")
+    return when (n) {
+        "DPAD_LEFT" -> "←"; "DPAD_RIGHT" -> "→"; "DPAD_UP" -> "↑"; "DPAD_DOWN" -> "↓"
+        "FORWARD_DEL" -> "Delete"; "DEL" -> "Backspace"; "SPACE" -> "Space"; "ENTER" -> "Enter"
+        "ESCAPE" -> "Esc"; "TAB" -> "Tab"; "COMMA" -> ","; "PERIOD" -> "."; "MINUS" -> "-"; "EQUALS" -> "="
+        "SLASH" -> "/"; "PAGE_UP" -> "PgUp"; "PAGE_DOWN" -> "PgDn"; "MOVE_HOME" -> "Home"; "MOVE_END" -> "End"
+        else -> if (n.all { it.isDigit() }) "Key $n" else n
+    }
+}
+
+fun bindingLabel(b: KeyBinding): String {
+    val parts = ArrayList<String>()
+    if (b.ctrl) parts.add("Ctrl")
+    if (b.alt) parts.add("Alt")
+    if (b.shift) parts.add("Shift")
+    parts.add(prettyKeyName(android.view.KeyEvent.keyCodeToString(b.keyCode)))
+    return parts.joinToString("+")
+}
+
+internal fun sanitizeDroppedName(raw: String?): String {
+    val cleaned = (raw ?: "").substringAfterLast('/').replace(Regex("[\\\\/:*?\"<>|\u0000]"), "_").trim()
+    return if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") "berkas" else cleaned
+}
+
+private fun queryDisplayName(context: Context, uri: Uri): String? = try {
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+        if (c.moveToFirst()) c.getString(0) else null
+    }
+} catch (_: Exception) { null }
+
+/** Salin isi ClipData hasil drop dari aplikasi lain ke [dir]. Mengembalikan jumlah item yang berhasil. */
+fun copyDroppedClip(context: Context, clip: ClipData, dir: File): Int {
+    var count = 0
+    for (i in 0 until clip.itemCount) {
+        val item = clip.getItemAt(i)
+        val uri = item.uri
+        try {
+            if (uri != null) {
+                if (uri.scheme == "file") {
+                    val src = File(uri.path ?: continue)
+                    if (!src.isFile) continue
+                    val dot = src.name.lastIndexOf('.')
+                    val out = uniqueFile(dir, if (dot > 0) src.name.substring(0, dot) else src.name, if (dot > 0) src.name.substring(dot) else "")
+                    src.copyTo(out, false)
+                    count++
+                    continue
+                }
+                if (context.contentResolver.getType(uri) == "vnd.android.document/directory") continue
+                val clean = sanitizeDroppedName(queryDisplayName(context, uri) ?: uri.lastPathSegment)
+                val dot = clean.lastIndexOf('.')
+                val out = uniqueFile(dir, if (dot > 0) clean.substring(0, dot) else clean, if (dot > 0) clean.substring(dot) else "")
+                val input = context.contentResolver.openInputStream(uri) ?: continue
+                try {
+                    input.use { ins -> FileOutputStream(out).use { ins.copyTo(it) } }
+                    count++
+                } catch (e: Exception) {
+                    out.delete()
+                    throw e
+                }
+            } else {
+                val text = item.text?.toString()
+                if (!text.isNullOrBlank()) {
+                    uniqueFile(dir, "Teks seret", ".txt").writeText(text)
+                    count++
+                }
+            }
+        } catch (_: Exception) {}
+    }
+    return count
+}
+
+fun buildFolderShortcut(context: Context, dir: File, id: String, rank: Int = 0): ShortcutInfoCompat {
+    val intent = Intent(context, MainActivity::class.java).apply {
+        action = ACTION_OPEN_DIR
+        putExtra(EXTRA_OPEN_DIR, dir.absolutePath)
+    }
+    val label = dir.name.ifEmpty { "Penyimpanan" }
+    return ShortcutInfoCompat.Builder(context, id)
+        .setShortLabel(label.take(12))
+        .setLongLabel(label)
+        .setIcon(IconCompat.createWithResource(context, R.drawable.ic_shortcut_folder))
+        .setIntent(intent)
+        .setRank(rank)
+        .build()
+}
+
 fun getRecycleBinDir(rootDir: File): File {
     val dir = File(rootDir, ".FinManagerRecycleBin")
     if (!dir.exists()) dir.mkdirs()
@@ -659,6 +844,12 @@ fun saveTrashEntries(context: Context, entries: List<TrashEntry>) {
 class MainActivity : ComponentActivity() {
     private val incomingUriState = mutableStateOf<Uri?>(null)
     private val resumeTick = mutableStateOf(0)
+    private val incomingDirState = mutableStateOf<String?>(null)
+    private val dragInHoverState = mutableStateOf(false)
+    private var isSecondaryWindow = false
+
+    // Diisi TabletFilesApp: folder tujuan untuk file yang dijatuhkan dari aplikasi lain (null = tidak ada folder terbuka).
+    var dropTargetDirProvider: (() -> File?)? = null
 
     override fun onResume() {
         super.onResume()
@@ -705,6 +896,11 @@ class MainActivity : ComponentActivity() {
             incomingUriState.value = intent.data
         }
 
+        isSecondaryWindow = intent?.getBooleanExtra(EXTRA_NEW_WINDOW, false) == true
+        if (savedInstanceState == null && intent?.action == ACTION_OPEN_DIR) {
+            incomingDirState.value = intent.getStringExtra(EXTRA_OPEN_DIR)
+        }
+
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val savedDark = prefs.getBoolean(KEY_DARK_MODE, false)
 
@@ -712,6 +908,8 @@ class MainActivity : ComponentActivity() {
             var isDarkMode by remember { mutableStateOf(savedDark) }
             val incomingUri by incomingUriState
             val resumeCount by resumeTick
+            val incomingDir by incomingDirState
+            val dragIn by dragInHoverState
             WinFileManagerTheme(darkTheme = isDarkMode) {
                 TabletFilesApp(
                     isDarkMode = isDarkMode,
@@ -721,10 +919,15 @@ class MainActivity : ComponentActivity() {
                     },
                     incomingUri = incomingUri,
                     resumeTick = resumeCount,
+                    incomingDir = incomingDir,
+                    isSecondaryWindow = isSecondaryWindow,
+                    dragInHover = dragIn,
+                    onIncomingDirHandled = { incomingDirState.value = null },
                     onIncomingUriHandled = { incomingUriState.value = null }
                 )
             }
         }
+        setupDragIn()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -733,6 +936,46 @@ class MainActivity : ComponentActivity() {
         if (intent.action == Intent.ACTION_VIEW) {
             incomingUriState.value = intent.data
         }
+        if (intent.action == ACTION_OPEN_DIR) {
+            incomingDirState.value = intent.getStringExtra(EXTRA_OPEN_DIR)
+        }
+    }
+
+    /** Menerima file yang diseret dari aplikasi lain (split-screen / freeform / desktop mode). */
+    private fun setupDragIn() {
+        findViewById<View>(android.R.id.content)?.setOnDragListener { _, event ->
+            val enabled = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_DRAG_IN, true)
+            when (event.action) {
+                DragEvent.ACTION_DRAG_STARTED -> enabled && event.localState !== DRAG_OUT_TOKEN && event.clipDescription != null
+                DragEvent.ACTION_DRAG_ENTERED -> { dragInHoverState.value = true; true }
+                DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED -> { dragInHoverState.value = false; true }
+                DragEvent.ACTION_DRAG_LOCATION -> true
+                DragEvent.ACTION_DROP -> { dragInHoverState.value = false; handleDrop(event) }
+                else -> false
+            }
+        }
+    }
+
+    private fun handleDrop(event: DragEvent): Boolean {
+        if (event.localState === DRAG_OUT_TOKEN) return false
+        val target = dropTargetDirProvider?.invoke()
+        if (target == null) {
+            Toast.makeText(this, "Buka sebuah folder dulu untuk menerima file", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        val clip = event.clipData ?: return false
+        val permissions = try { requestDragAndDropPermissions(event) } catch (_: Exception) { null }
+        lifecycleScope.launch {
+            val n = withContext(Dispatchers.IO) { copyDroppedClip(this@MainActivity, clip, target) }
+            try { permissions?.release() } catch (_: Exception) {}
+            Toast.makeText(
+                this@MainActivity,
+                if (n > 0) "$n item disalin ke ${target.name.ifEmpty { "penyimpanan" }}" else "Tidak ada file yang dapat disalin",
+                Toast.LENGTH_SHORT
+            ).show()
+            resumeTick.value++
+        }
+        return true
     }
 }
 
@@ -756,12 +999,17 @@ fun TabletFilesApp(
     onToggleTheme: () -> Unit,
     incomingUri: Uri? = null,
     resumeTick: Int = 0,
+    incomingDir: String? = null,
+    isSecondaryWindow: Boolean = false,
+    dragInHover: Boolean = false,
+    onIncomingDirHandled: () -> Unit = {},
     onIncomingUriHandled: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val prefs = remember { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
     val activity = context as? Activity
+    val hostView = LocalView.current
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val rootDir = remember { Environment.getExternalStorageDirectory() }
@@ -770,7 +1018,13 @@ fun TabletFilesApp(
     val rootFocusRequester = remember { FocusRequester() }
     val searchFocusRequester = remember { FocusRequester() }
 
-    val initialSession = remember { loadSessionTabs(context, rootDir) }
+    val initialSession = remember {
+        if (isSecondaryWindow) {
+            // Jendela baru: hanya satu tab di folder yang diminta, dan tidak menimpa sesi jendela utama.
+            val d = incomingDir?.let { File(it) }?.takeIf { it.isDirectory } ?: rootDir
+            listOf(ExplorerTab(id = 1, isHome = false, dir = d)) to 1
+        } else loadSessionTabs(context, rootDir)
+    }
     var tabs by remember { mutableStateOf(initialSession.first) }
     var activeTabId by remember { mutableStateOf(initialSession.second) }
     var nextTabId by remember { mutableStateOf((tabs.maxOfOrNull { it.id } ?: 1) + 1) }
@@ -800,7 +1054,7 @@ fun TabletFilesApp(
     var favoritesExpanded by remember { mutableStateOf(prefs.getBoolean(KEY_HOME_FAV_EXPANDED, true)) }
     var recentExpanded by remember { mutableStateOf(prefs.getBoolean(KEY_HOME_RECENT_EXPANDED, true)) }
 
-    LaunchedEffect(tabs, activeTabId) { saveSessionTabs(context, tabs, activeTabId) }
+    LaunchedEffect(tabs, activeTabId) { if (!isSecondaryWindow) saveSessionTabs(context, tabs, activeTabId) }
     LaunchedEffect(viewMode) { prefs.edit().putString(KEY_VIEW_MODE, viewMode.name).apply() }
     LaunchedEffect(sortOption) { prefs.edit().putString(KEY_SORT_OPTION, sortOption.name).apply() }
     var groupBy by remember {
@@ -824,6 +1078,13 @@ fun TabletFilesApp(
     var folderFromSelectionName by remember { mutableStateOf("") }
     var flattenTarget by remember { mutableStateOf<File?>(null) }
     var tagTargets by remember { mutableStateOf<List<File>>(emptyList()) }
+    var showSettings by remember { mutableStateOf(false) }
+    var capturingAction by remember { mutableStateOf<ShortcutAction?>(null) }
+    var captureError by remember { mutableStateOf<String?>(null) }
+    var keyBindings by remember { mutableStateOf(loadKeyBindings(context)) }
+    var confirmDelete by remember { mutableStateOf(prefs.getBoolean(KEY_CONFIRM_DELETE, true)) }
+    var dragInEnabled by remember { mutableStateOf(prefs.getBoolean(KEY_DRAG_IN, true)) }
+    var dynamicShortcutsEnabled by remember { mutableStateOf(prefs.getBoolean(KEY_DYNAMIC_SHORTCUTS, true)) }
     LaunchedEffect(quickAccessExpanded) { prefs.edit().putBoolean(KEY_HOME_QUICK_EXPANDED, quickAccessExpanded).apply() }
     LaunchedEffect(favoritesExpanded) { prefs.edit().putBoolean(KEY_HOME_FAV_EXPANDED, favoritesExpanded).apply() }
     LaunchedEffect(recentExpanded) { prefs.edit().putBoolean(KEY_HOME_RECENT_EXPANDED, recentExpanded).apply() }
@@ -965,6 +1226,24 @@ fun TabletFilesApp(
                 PinnedItem(f.name.ifEmpty { path }, Icons.Rounded.Folder, Color(0xFFFFCA28), f, isDefault = false)
             }
         defaultPinnedItems + customs
+    }
+
+    // Pintasan di launcher (tekan lama ikon aplikasi): folder yang disematkan, pilihan pengguna lebih dulu.
+    LaunchedEffect(pinnedItems, dynamicShortcutsEnabled) {
+        withContext(Dispatchers.IO) {
+            try {
+                if (!dynamicShortcutsEnabled) {
+                    ShortcutManagerCompat.removeAllDynamicShortcuts(context)
+                } else {
+                    val max = ShortcutManagerCompat.getMaxShortcutCountPerActivity(context).coerceAtMost(4)
+                    val ordered = pinnedItems.filter { !it.isDefault } + pinnedItems.filter { it.isDefault }
+                    val list = ordered.filter { it.dir.exists() }.take(max).mapIndexed { i, p ->
+                        buildFolderShortcut(context, p.dir, "dir:" + p.dir.absolutePath, i)
+                    }
+                    ShortcutManagerCompat.setDynamicShortcuts(context, list)
+                }
+            } catch (_: Exception) {}
+        }
     }
 
     val favoriteFiles = remember(favoritePaths, refreshTrigger) {
@@ -1962,40 +2241,91 @@ fun TabletFilesApp(
         }
     }
 
+    fun openNewWindow(dir: File?) {
+        val target = dir ?: if (!activeTab.isHome && !activeTab.isRecycleBin) activeTab.dir else rootDir
+        val i = Intent(context, MainActivity::class.java).apply {
+            action = ACTION_OPEN_DIR
+            putExtra(EXTRA_OPEN_DIR, target.absolutePath)
+            putExtra(EXTRA_NEW_WINDOW, true)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
+        }
+        try { context.startActivity(i) } catch (_: Exception) {
+            Toast.makeText(context, "Tidak dapat membuka jendela baru", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun pinFolderShortcut(dir: File) {
+        if (!ShortcutManagerCompat.isRequestPinShortcutSupported(context)) {
+            Toast.makeText(context, "Launcher tidak mendukung pintasan di layar utama", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            ShortcutManagerCompat.requestPinShortcut(context, buildFolderShortcut(context, dir, "pin:" + dir.absolutePath), null)
+        } catch (_: Exception) {
+            Toast.makeText(context, "Gagal membuat pintasan", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** Mulai drag sistem (lintas aplikasi). Hanya file; folder tidak bisa diberikan lewat URI. */
+    fun startSystemDrag(files: List<File>): Boolean {
+        return try {
+            val uris = files.map { FileProvider.getUriForFile(context, "${context.packageName}.provider", it) }
+            val clip = ClipData.newUri(context.contentResolver, "Berkas", uris.first())
+            uris.drop(1).forEach { clip.addItem(context.contentResolver, ClipData.Item(it)) }
+            val label = android.widget.TextView(context).apply {
+                text = if (files.size == 1) files.first().name else "${files.size} file"
+                setPadding(24, 14, 24, 14)
+                textSize = 13f
+                setTextColor(android.graphics.Color.WHITE)
+                setBackgroundColor(0xCC1E88E5.toInt())
+                measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+                layout(0, 0, measuredWidth, measuredHeight)
+            }
+            hostView.startDragAndDrop(clip, View.DragShadowBuilder(label), DRAG_OUT_TOKEN, View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_GLOBAL_URI_READ)
+        } catch (_: Exception) { false }
+    }
+
+    fun hint(a: ShortcutAction): String = bindingLabel(keyBindings[a] ?: a.default)
+
     val inFolderNow = !activeTab.isHome && !activeTab.isRecycleBin
     val selNow = selectedFiles.toList()
     val paletteCommands = listOf(
-        PaletteCmd("Undo", "Ctrl+Z", undoStack.isNotEmpty()) { performUndo() },
-        PaletteCmd("Redo", "Ctrl+Y", redoStack.isNotEmpty()) { performRedo() },
-        PaletteCmd("Salin path", "Ctrl+Shift+C", selNow.isNotEmpty()) { copyPathToClipboard(selNow, false) },
+        PaletteCmd("Undo", hint(ShortcutAction.UNDO), undoStack.isNotEmpty()) { performUndo() },
+        PaletteCmd("Redo", hint(ShortcutAction.REDO), redoStack.isNotEmpty()) { performRedo() },
+        PaletteCmd("Salin path", hint(ShortcutAction.COPY_PATH), selNow.isNotEmpty()) { copyPathToClipboard(selNow, false) },
         PaletteCmd("Salin path dengan tanda kutip", "", selNow.isNotEmpty()) { copyPathToClipboard(selNow, true) },
-        PaletteCmd("Pergi ke path...", "Ctrl+L") { goToPathText = activeTab.dir.absolutePath; showGoToPath = true },
+        PaletteCmd("Pergi ke path...", hint(ShortcutAction.GO_TO_PATH)) { goToPathText = activeTab.dir.absolutePath; showGoToPath = true },
         PaletteCmd("Hitung ukuran folder", "", inFolderNow) {
             val dirs = selNow.filter { it.isDirectory }
             calculateFolderSizes(if (dirs.isNotEmpty()) dirs else displayedFiles.filter { it.isDirectory })
         },
-        PaletteCmd("Folder baru dari item terpilih", "Ctrl+Shift+N", inFolderNow && selNow.isNotEmpty()) { folderFromSelectionTargets = selNow; folderFromSelectionName = "Folder baru" },
+        PaletteCmd("Folder baru dari item terpilih", hint(ShortcutAction.FOLDER_FROM_SELECTION), inFolderNow && selNow.isNotEmpty()) { folderFromSelectionTargets = selNow; folderFromSelectionName = "Folder baru" },
         PaletteCmd("Ratakan folder (flatten)", "", inFolderNow && selNow.size == 1 && selNow.first().isDirectory) { flattenTarget = selNow.first() },
-        PaletteCmd("Ekstrak pintar (smart)", "Ctrl+Shift+E", selNow.size == 1 && isArchiveFile(selNow.first())) { extractSmart(selNow.first()) },
+        PaletteCmd("Ekstrak pintar (smart)", hint(ShortcutAction.SMART_EXTRACT), selNow.size == 1 && isArchiveFile(selNow.first())) { extractSmart(selNow.first()) },
         PaletteCmd("Kompres ke 7z", "", inFolderNow && selNow.isNotEmpty()) { compressSevenZip(selNow) },
         PaletteCmd("Tampilkan item bertag", "", inFolderNow) { searchQuery = "tag:"; showSearchBarCompact = true },
         PaletteCmd("Tag: beri tag pada item terpilih", "", selNow.isNotEmpty()) { tagTargets = selNow },
         PaletteCmd("Tab: duplikat tab ini", "") { duplicateActiveTab() },
-        PaletteCmd("Tab: buka kembali tab yang ditutup", "Ctrl+Shift+T", closedTabs.isNotEmpty()) { reopenClosedTab() },
+        PaletteCmd("Tab: buka kembali tab yang ditutup", hint(ShortcutAction.REOPEN_TAB), closedTabs.isNotEmpty()) { reopenClosedTab() },
         PaletteCmd("Tab: tutup tab lain", "", tabs.size > 1) { closeOtherTabs() },
         PaletteCmd("Tab: tutup tab di sebelah kanan", "", tabs.indexOfFirst { it.id == activeTab.id } < tabs.size - 1) { closeTabsToRight() },
-        PaletteCmd("Pilih semua", "Ctrl+A", inFolderNow) { selectedFiles = displayedFiles.toSet() },
+        PaletteCmd("Pilih semua", hint(ShortcutAction.SELECT_ALL), inFolderNow) { selectedFiles = displayedFiles.toSet() },
         PaletteCmd("Kosongkan pilihan", "Esc", selNow.isNotEmpty()) { selectedFiles = emptySet() },
         PaletteCmd("Balik pilihan", "", inFolderNow) {
             val cur = selectedFiles.map { it.absolutePath }.toSet()
             selectedFiles = displayedFiles.filter { it.absolutePath !in cur }.toSet()
         },
-        PaletteCmd("Refresh", "F5") { refreshTrigger++ },
-        PaletteCmd("Panel pratinjau", "Spasi", inFolderNow) { showPreviewPane = !showPreviewPane; if (showPreviewPane) showDetailsPane = false },
+        PaletteCmd("Refresh", hint(ShortcutAction.REFRESH)) { refreshTrigger++ },
+        PaletteCmd("Panel pratinjau", hint(ShortcutAction.TOGGLE_PREVIEW), inFolderNow) { showPreviewPane = !showPreviewPane; if (showPreviewPane) showDetailsPane = false },
         PaletteCmd("Panel detail", "", inFolderNow) { showDetailsPane = !showDetailsPane; if (showDetailsPane) showPreviewPane = false },
         PaletteCmd("Split pane", "") { splitViewEnabled = !splitViewEnabled },
         PaletteCmd("Tampilkan item tersembunyi", "") { showHiddenItems = !showHiddenItems },
         PaletteCmd("Analisis penyimpanan", "") { startStorageAnalysis() },
+        PaletteCmd("Pengaturan", hint(ShortcutAction.SETTINGS)) { showSettings = true },
+        PaletteCmd("Jendela baru", hint(ShortcutAction.NEW_WINDOW)) { openNewWindow(null) },
+        PaletteCmd("Buka folder terpilih di jendela baru", "", selNow.size == 1 && selNow.first().isDirectory) { openNewWindow(selNow.first()) },
+        PaletteCmd("Pasang pintasan folder ini ke layar utama", "", inFolderNow) { pinFolderShortcut(activeTab.dir) },
+        PaletteCmd("Properti item terpilih", hint(ShortcutAction.PROPERTIES), selNow.size == 1) { propertiesTarget = selNow.first() },
         PaletteCmd("Jadikan wallpaper", "", selNow.size == 1 && isImageFile(selNow.first())) { setAsWallpaper(selNow.first(), false) },
         PaletteCmd("Jadikan layar kunci", "", selNow.size == 1 && isImageFile(selNow.first())) { setAsWallpaper(selNow.first(), true) }
     ) + GroupBy.values().map { g -> PaletteCmd("Kelompokkan: ${g.label}", "", inFolderNow) { groupBy = g } } +
@@ -2011,6 +2341,8 @@ fun TabletFilesApp(
         if (f.isDirectory) {
             list.add("Buka di tab baru" to { openFolderInNewTab(f) })
             list.add("Buka di panel lain" to { openFolderInOtherPane(f) })
+            list.add("Buka di jendela baru" to { openNewWindow(f) })
+            list.add("Pasang pintasan ke layar utama" to { pinFolderShortcut(f) })
             list.add("Hitung ukuran folder" to { calculateFolderSizes(targets.filter { it.isDirectory }) })
             if (clipboard != null) list.add("Tempel ke dalam folder ini" to { pasteIntoFolder(f) })
             list.add("Ratakan folder (flatten)" to { flattenTarget = f })
@@ -2025,7 +2357,53 @@ fun TabletFilesApp(
         list
     }
 
-    // Shortcut keyboard (Ctrl+C/X/V/A/Z/Y/F/T/W/L, Ctrl+Shift+P/C/N/E/T, Spasi, Delete, F2, F5, Esc, Alt+Panah).
+    fun runShortcutAction(a: ShortcutAction, editing: Boolean, inFolder: Boolean): Boolean {
+        val sel = selectedFiles
+        return when (a) {
+            ShortcutAction.PALETTE -> { paletteQuery = ""; showPalette = true; true }
+            ShortcutAction.UNDO -> if (!editing) { performUndo(); true } else false
+            ShortcutAction.REDO -> if (!editing) { performRedo(); true } else false
+            ShortcutAction.REOPEN_TAB -> { reopenClosedTab(); true }
+            ShortcutAction.COPY_PATH -> if (sel.isNotEmpty() && !editing) { copyPathToClipboard(sel.toList(), false); true } else false
+            ShortcutAction.FOLDER_FROM_SELECTION ->
+                if (inFolder && sel.isNotEmpty() && !editing) { folderFromSelectionTargets = sel.toList(); folderFromSelectionName = "Folder baru"; true } else false
+            ShortcutAction.SMART_EXTRACT ->
+                if (sel.size == 1 && isArchiveFile(sel.first()) && !editing) { extractSmart(sel.first()); true } else false
+            ShortcutAction.GO_TO_PATH -> if (!editing) { goToPathText = activeTab.dir.absolutePath; showGoToPath = true; true } else false
+            ShortcutAction.TOGGLE_PREVIEW ->
+                if (sel.size == 1 && inFolder && !editing) { showPreviewPane = !showPreviewPane; if (showPreviewPane) showDetailsPane = false; true } else false
+            ShortcutAction.FIND -> if (inFolder) { showSearchBarCompact = true; try { searchFocusRequester.requestFocus() } catch (_: Exception) {}; true } else false
+            ShortcutAction.SELECT_ALL -> if (inFolder && !editing) { selectedFiles = displayedFiles.toSet(); true } else false
+            ShortcutAction.COPY ->
+                if (sel.isNotEmpty() && !editing) {
+                    clipboard = FileClipboard(sel.toList(), ClipboardAction.COPY)
+                    Toast.makeText(context, "${sel.size} item disalin", Toast.LENGTH_SHORT).show(); true
+                } else false
+            ShortcutAction.CUT ->
+                if (sel.isNotEmpty() && !editing) {
+                    clipboard = FileClipboard(sel.toList(), ClipboardAction.MOVE)
+                    Toast.makeText(context, "${sel.size} item dipotong", Toast.LENGTH_SHORT).show(); true
+                } else false
+            ShortcutAction.PASTE -> {
+                val c = clipboard
+                if (c != null && inFolder && !editing) { executePasteWithConflict(c); true } else false
+            }
+            ShortcutAction.NEW_TAB -> { openNewTab(); true }
+            ShortcutAction.CLOSE_TAB -> if (tabs.size > 1) { closeActiveTab(); true } else false
+            ShortcutAction.DELETE -> if (sel.isNotEmpty() && inFolder && !editing) { filesToDelete = sel.toList(); true } else false
+            ShortcutAction.RENAME ->
+                if (sel.size == 1 && inFolder && !editing) { val f = sel.first(); fileToRename = f; renameText = f.name; true } else false
+            ShortcutAction.PROPERTIES -> if (sel.size == 1 && inFolder && !editing) { propertiesTarget = sel.first(); true } else false
+            ShortcutAction.REFRESH -> { refreshTrigger++; true }
+            ShortcutAction.BACK -> { goBack(); true }
+            ShortcutAction.FORWARD -> { goForward(); true }
+            ShortcutAction.UP -> { goUp(); true }
+            ShortcutAction.NEW_WINDOW -> { openNewWindow(null); true }
+            ShortcutAction.SETTINGS -> { showSettings = true; true }
+        }
+    }
+
+    // Shortcut keyboard: tombol bisa diubah di Pengaturan (Esc dan Ctrl+Shift+Z bersifat tetap).
     val onShortcutKey: (KeyEvent) -> Boolean = shortcut@{ keyEvent ->
         isCtrlDown = keyEvent.isCtrlPressed; isShiftDown = keyEvent.isShiftPressed
         if (keyEvent.type != KeyEventType.KeyDown) return@shortcut false
@@ -2035,40 +2413,36 @@ fun TabletFilesApp(
         // Saat mengetik di kolom pencarian, Ctrl+C/X/V/A/Z, Delete & F2 harus mengedit teks, bukan file
         val editing = textInputFocused
         val inFolder = !activeTab.isHome && !activeTab.isRecycleBin
-        val clip = clipboard
+        val dialogOpen = showPalette || showGoToPath || folderFromSelectionTargets.isNotEmpty() || flattenTarget != null ||
+            tagTargets.isNotEmpty() || showSettings || capturingAction != null
+        if (dialogOpen) return@shortcut false
+        val pressed = KeyBinding(keyEvent.nativeKeyEvent.keyCode, ctrl, keyEvent.isShiftPressed, alt)
+        val bound = keyBindings.entries.firstOrNull { it.value == pressed }?.key
         when {
-            (showPalette || showGoToPath || folderFromSelectionTargets.isNotEmpty() || flattenTarget != null || tagTargets.isNotEmpty()) -> false
-            ctrl && keyEvent.isShiftPressed && keyEvent.key == Key.P -> { paletteQuery = ""; showPalette = true; true }
-            ctrl && ((keyEvent.isShiftPressed && keyEvent.key == Key.Z) || keyEvent.key == Key.Y) && !editing -> { performRedo(); true }
-            ctrl && keyEvent.isShiftPressed && keyEvent.key == Key.T -> { reopenClosedTab(); true }
-            ctrl && keyEvent.isShiftPressed && keyEvent.key == Key.C && selectedFiles.isNotEmpty() && !editing -> { copyPathToClipboard(selectedFiles.toList(), false); true }
-            ctrl && keyEvent.isShiftPressed && keyEvent.key == Key.N && inFolder && selectedFiles.isNotEmpty() && !editing -> { folderFromSelectionTargets = selectedFiles.toList(); folderFromSelectionName = "Folder baru"; true }
-            ctrl && keyEvent.isShiftPressed && keyEvent.key == Key.E && selectedFiles.size == 1 && isArchiveFile(selectedFiles.first()) && !editing -> { extractSmart(selectedFiles.first()); true }
-            ctrl && keyEvent.key == Key.L && !editing -> { goToPathText = activeTab.dir.absolutePath; showGoToPath = true; true }
-            !ctrl && keyEvent.key == Key.Spacebar && selectedFiles.size == 1 && inFolder && !editing -> { showPreviewPane = !showPreviewPane; if (showPreviewPane) showDetailsPane = false; true }
-            ctrl && keyEvent.key == Key.Z && !editing -> { performUndo(); true }
-            ctrl && keyEvent.key == Key.F && inFolder -> { showSearchBarCompact = true; try { searchFocusRequester.requestFocus() } catch (_: Exception) {}; true }
-            ctrl && keyEvent.key == Key.A && inFolder && !editing -> { selectedFiles = displayedFiles.toSet(); true }
-            ctrl && keyEvent.key == Key.C && selectedFiles.isNotEmpty() && !editing -> { clipboard = FileClipboard(selectedFiles.toList(), ClipboardAction.COPY); Toast.makeText(context, "${selectedFiles.size} item disalin", Toast.LENGTH_SHORT).show(); true }
-            ctrl && keyEvent.key == Key.X && selectedFiles.isNotEmpty() && !editing -> { clipboard = FileClipboard(selectedFiles.toList(), ClipboardAction.MOVE); Toast.makeText(context, "${selectedFiles.size} item dipotong", Toast.LENGTH_SHORT).show(); true }
-            ctrl && keyEvent.key == Key.V && clip != null && inFolder && !editing -> { executePasteWithConflict(clip); true }
-            ctrl && keyEvent.key == Key.T -> { openNewTab(); true }
-            ctrl && keyEvent.key == Key.W && tabs.size > 1 -> { closeActiveTab(); true }
-            keyEvent.key == Key.Delete && selectedFiles.isNotEmpty() && inFolder && !editing -> { filesToDelete = selectedFiles.toList(); true }
-            keyEvent.key == Key.F2 && selectedFiles.size == 1 && inFolder && !editing -> { val f = selectedFiles.first(); fileToRename = f; renameText = f.name; true }
-            keyEvent.key == Key.F5 -> { refreshTrigger++; true }
+            bound != null && runShortcutAction(bound, editing, inFolder) -> true
+            // Alias bawaan (tidak bisa diubah)
+            ctrl && keyEvent.isShiftPressed && keyEvent.key == Key.Z && !editing -> { performRedo(); true }
             keyEvent.key == Key.Escape && (selectedFiles.isNotEmpty() || editing) -> { selectedFiles = emptySet(); focusManager.clearFocus(); true }
-            alt && keyEvent.key == Key.DirectionLeft -> { goBack(); true }
-            alt && keyEvent.key == Key.DirectionRight -> { goForward(); true }
-            alt && keyEvent.key == Key.DirectionUp -> { goUp(); true }
             else -> false
         }
     }
     val latestShortcutHandler by rememberUpdatedState(onShortcutKey)
+    val latestDropDir by rememberUpdatedState(if (!activeTab.isHome && !activeTab.isRecycleBin) activeTab.dir else null)
     DisposableEffect(activity) {
         val host = activity as? MainActivity
         host?.shortcutHandler = { latestShortcutHandler(it) }
-        onDispose { host?.shortcutHandler = null }
+        host?.dropTargetDirProvider = { latestDropDir }
+        onDispose { host?.shortcutHandler = null; host?.dropTargetDirProvider = null }
+    }
+
+    // Folder dari pintasan launcher / jendela baru
+    LaunchedEffect(incomingDir) {
+        val p = incomingDir
+        if (p != null) {
+            val d = File(p)
+            if (!isSecondaryWindow && d.isDirectory) navigateTo(false, d, false)
+            onIncomingDirHandled()
+        }
     }
 
     CompositionLocalProvider(LocalFileActions provides fileActionsProvider, LocalFileTags provides fileTags, LocalFolderSizes provides folderSizes) {
@@ -2299,6 +2673,8 @@ fun TabletFilesApp(
                             onSelectFoldersMode = { foldersMode = it },
                             onRedo = { performRedo() },
                             onOpenPalette = { paletteQuery = ""; showPalette = true },
+                            onOpenSettings = { showSettings = true },
+                            onNewWindow = { openNewWindow(null) },
                             onEmptyRecycleBin = { showEmptyBinDialog = true },
                             onToggleRightDetails = {
                                 showPreviewPane = !showPreviewPane
@@ -2398,6 +2774,14 @@ fun TabletFilesApp(
                                                     val sidebarHit = dropTargetBounds.entries.firstOrNull { it.value.contains(currentRoot) }?.key
                                                     val folderHit = currentDisplayedFiles.firstOrNull { f -> f.isDirectory && f !in draggingFiles && itemBounds[f]?.contains(currentRoot) == true }
                                                     hoveredDropFolder = sidebarHit ?: folderHit
+                                                    // Kursor keluar dari jendela: serahkan ke drag sistem agar bisa dijatuhkan di aplikasi lain.
+                                                    if (currentRoot.x < -6f || currentRoot.y < -6f || currentRoot.x > hostView.width + 6f || currentRoot.y > hostView.height + 6f) {
+                                                        val outFiles = draggingFiles.filter { it.isFile }
+                                                        if (outFiles.isNotEmpty()) {
+                                                            draggingFiles = emptyList(); hoveredDropFolder = null
+                                                            if (startSystemDrag(outFiles)) { change.consume(); break }
+                                                        }
+                                                    }
                                                     change.consume()
                                                 }
                                             }
@@ -2793,6 +3177,22 @@ fun TabletFilesApp(
         if (isCompact) {
             ModalNavigationDrawer(drawerState = drawerState, drawerContent = { ModalDrawerSheet(modifier = Modifier.width(260.dp), drawerContainerColor = sidebarBg) { SidebarContent { scope.launch { drawerState.close() } } } }) { MainScaffoldBody() }
         } else MainScaffoldBody()
+        if (dragInHover) {
+            Box(
+                modifier = Modifier.fillMaxSize().padding(6.dp)
+                    .background(Color(0xFF0067C0).copy(alpha = 0.10f), RoundedCornerShape(10.dp))
+                    .border(2.dp, Color(0xFF0067C0), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(color = Color(0xFF0067C0), shape = RoundedCornerShape(20.dp)) {
+                    Text(
+                        if (!activeTab.isHome && !activeTab.isRecycleBin) "Lepaskan untuk menyalin ke \"${activeTab.dir.name.ifEmpty { "Penyimpanan" }}\""
+                        else "Buka sebuah folder dulu untuk menerima file",
+                        color = Color.White, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
+            }
+        }
     }
     }
 
@@ -3130,6 +3530,79 @@ fun TabletFilesApp(
     }
 
 
+    // Jika konfirmasi hapus dimatikan, langsung pindahkan ke Recycle Bin
+    LaunchedEffect(filesToDelete) {
+        if (!confirmDelete && filesToDelete.isNotEmpty()) {
+            val t = filesToDelete
+            filesToDelete = emptyList()
+            moveToRecycleBin(t)
+        }
+    }
+
+    if (showSettings) {
+        SettingsDialog(
+            isDarkMode = isDarkMode, onToggleTheme = onToggleTheme,
+            showHiddenItems = showHiddenItems, onShowHiddenChange = { showHiddenItems = it },
+            showFileExtensions = showFileExtensions, onShowExtensionsChange = { showFileExtensions = it },
+            showItemCheckboxes = showItemCheckboxes, onShowCheckboxesChange = { showItemCheckboxes = it },
+            groupBy = groupBy, onGroupByChange = { groupBy = it },
+            foldersMode = foldersMode, onFoldersModeChange = { foldersMode = it },
+            confirmDelete = confirmDelete, onConfirmDeleteChange = { confirmDelete = it; prefs.edit().putBoolean(KEY_CONFIRM_DELETE, it).apply() },
+            dragInEnabled = dragInEnabled, onDragInChange = { dragInEnabled = it; prefs.edit().putBoolean(KEY_DRAG_IN, it).apply() },
+            dynamicShortcuts = dynamicShortcutsEnabled, onDynamicShortcutsChange = { dynamicShortcutsEnabled = it; prefs.edit().putBoolean(KEY_DYNAMIC_SHORTCUTS, it).apply() },
+            bindings = keyBindings,
+            onRebind = { captureError = null; capturingAction = it },
+            onResetBinding = { a -> keyBindings = keyBindings + (a to a.default); saveKeyBindings(context, keyBindings) },
+            onResetAllBindings = { keyBindings = defaultBindings(); saveKeyBindings(context, keyBindings) },
+            onOpenNewWindow = { openNewWindow(null) },
+            onPinFolderShortcut = { pinFolderShortcut(if (!activeTab.isHome && !activeTab.isRecycleBin) activeTab.dir else rootDir) },
+            onDismiss = { showSettings = false }
+        )
+    }
+
+    capturingAction?.let { act ->
+        val captureFocus = remember { FocusRequester() }
+        Dialog(onDismissRequest = { capturingAction = null }) {
+            Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 6.dp) {
+                Column(
+                    modifier = Modifier
+                        .onPreviewKeyEvent { e ->
+                            if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent true
+                            val code = e.nativeKeyEvent.keyCode
+                            when {
+                                code == android.view.KeyEvent.KEYCODE_ESCAPE -> { capturingAction = null; true }
+                                isModifierKeyCode(code) -> true
+                                else -> {
+                                    val nb = KeyBinding(code, e.isCtrlPressed, e.isShiftPressed, e.isAltPressed)
+                                    val clash = keyBindings.entries.firstOrNull { it.key != act && it.value == nb }?.key
+                                    when {
+                                        !isAllowedBinding(nb) -> captureError = "Gunakan Ctrl atau Alt, atau tombol F1–F12, Delete, Spasi"
+                                        clash != null -> captureError = "Sudah dipakai oleh: ${clash.label}"
+                                        else -> {
+                                            keyBindings = keyBindings + (act to nb)
+                                            saveKeyBindings(context, keyBindings)
+                                            capturingAction = null
+                                        }
+                                    }
+                                    true
+                                }
+                            }
+                        }
+                        .focusRequester(captureFocus).focusable()
+                        .padding(22.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Ubah pintasan: ${act.label}", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Tekan kombinasi tombol yang baru.", fontSize = 13.sp)
+                    Text("Saat ini: ${bindingLabel(keyBindings[act] ?: act.default)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                    captureError?.let { Text(it, fontSize = 12.sp, color = Color(0xFFE53935)) }
+                    Text("Esc untuk membatalkan", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+                    LaunchedEffect(Unit) { try { captureFocus.requestFocus() } catch (_: Exception) {} }
+                }
+            }
+        }
+    }
+
     if (showPalette) {
         val paletteFocus = remember { FocusRequester() }
         val q = paletteQuery.trim()
@@ -3270,7 +3743,7 @@ fun TabletFilesApp(
         )
     }
 
-    if (filesToDelete.isNotEmpty()) {
+    if (filesToDelete.isNotEmpty() && confirmDelete) {
         val label = if (filesToDelete.size == 1) "\"${filesToDelete.first().name}\"" else "${filesToDelete.size} item"
         AlertDialog(onDismissRequest = { filesToDelete = emptyList() }, title = { Text("Pindahkan ke Recycle Bin?") }, text = { Text("Pindahkan $label ke Recycle Bin?") }, confirmButton = { TextButton(onClick = { val t = filesToDelete; filesToDelete = emptyList(); moveToRecycleBin(t) }) { Text("Hapus", color = Color(0xFFE53935)) } }, dismissButton = { TextButton(onClick = { filesToDelete = emptyList() }) { Text("Batal") } })
     }
@@ -3336,7 +3809,9 @@ fun WindowsCommandBar(
     onSelectGroup: (GroupBy) -> Unit = {},
     onSelectFoldersMode: (FoldersMode) -> Unit = {},
     onRedo: () -> Unit = {},
-    onOpenPalette: () -> Unit = {}
+    onOpenPalette: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onNewWindow: () -> Unit = {}
 ) {
     var newMenuExpanded by remember { mutableStateOf(false) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
@@ -3748,6 +4223,17 @@ fun WindowsCommandBar(
                         text = { Text("Palet perintah", fontSize = 12.sp) },
                         leadingIcon = { Icon(Icons.Rounded.Search, null, modifier = Modifier.size(17.dp)) },
                         onClick = { moreMenuExpanded = false; onOpenPalette() }
+                    )
+
+                    DropdownMenuItem(
+                        text = { Text("Jendela baru", fontSize = 12.sp) },
+                        leadingIcon = { Icon(Icons.Rounded.OpenInNew, null, modifier = Modifier.size(17.dp)) },
+                        onClick = { moreMenuExpanded = false; onNewWindow() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Pengaturan", fontSize = 12.sp) },
+                        leadingIcon = { Icon(Icons.Rounded.Settings, null, modifier = Modifier.size(17.dp)) },
+                        onClick = { moreMenuExpanded = false; onOpenSettings() }
                     )
                 }
             }
@@ -4623,6 +5109,120 @@ fun RichPreviewBody(r: RichPreview, file: File, borderColor: Color, onEditText: 
         r.table?.let { if (it.isNotEmpty()) PreviewTableView(it, borderColor) }
         r.note?.let { Text(it, fontSize = 11.sp, color = soft) }
         if (r.editable) TextButton(onClick = { onEditText(file) }) { Text("Edit di Built-in Editor", fontSize = 12.sp) }
+    }
+}
+
+@Composable
+private fun SettingsSectionTitle(text: String) {
+    Text(text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF0067C0), modifier = Modifier.padding(top = 18.dp, bottom = 6.dp))
+}
+
+@Composable
+private fun SettingsSwitchRow(title: String, desc: String? = null, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(modifier = Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title, fontSize = 14.sp)
+            if (desc != null) Text(desc, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun <T> SettingsChoiceRow(title: String, options: List<Pair<String, T>>, selected: T, onSelect: (T) -> Unit) {
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        Text(title, fontSize = 14.sp)
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()).padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            options.forEach { (label, value) ->
+                val sel = value == selected
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (sel) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent,
+                    border = BorderStroke(1.dp, if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                    modifier = Modifier.clickable { onSelect(value) }
+                ) { Text(label, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingsDialog(
+    isDarkMode: Boolean, onToggleTheme: () -> Unit,
+    showHiddenItems: Boolean, onShowHiddenChange: (Boolean) -> Unit,
+    showFileExtensions: Boolean, onShowExtensionsChange: (Boolean) -> Unit,
+    showItemCheckboxes: Boolean, onShowCheckboxesChange: (Boolean) -> Unit,
+    groupBy: GroupBy, onGroupByChange: (GroupBy) -> Unit,
+    foldersMode: FoldersMode, onFoldersModeChange: (FoldersMode) -> Unit,
+    confirmDelete: Boolean, onConfirmDeleteChange: (Boolean) -> Unit,
+    dragInEnabled: Boolean, onDragInChange: (Boolean) -> Unit,
+    dynamicShortcuts: Boolean, onDynamicShortcutsChange: (Boolean) -> Unit,
+    bindings: Map<ShortcutAction, KeyBinding>,
+    onRebind: (ShortcutAction) -> Unit, onResetBinding: (ShortcutAction) -> Unit, onResetAllBindings: () -> Unit,
+    onOpenNewWindow: () -> Unit, onPinFolderShortcut: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(modifier = Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
+            Surface(
+                shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 6.dp,
+                modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth().fillMaxHeight()
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Pengaturan", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, contentDescription = "Tutup") }
+                    }
+                    HorizontalDivider()
+                    Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp)) {
+                        SettingsSectionTitle("Tampilan")
+                        SettingsSwitchRow("Mode gelap", null, isDarkMode) { onToggleTheme() }
+                        SettingsSwitchRow("Tampilkan item tersembunyi", "File dan folder yang namanya diawali titik", showHiddenItems, onShowHiddenChange)
+                        SettingsSwitchRow("Tampilkan ekstensi nama file", null, showFileExtensions, onShowExtensionsChange)
+                        SettingsSwitchRow("Checkbox pada item", "Memudahkan memilih banyak file di layar sentuh", showItemCheckboxes, onShowCheckboxesChange)
+                        SettingsChoiceRow("Kelompokkan menurut", GroupBy.values().map { it.label to it }, groupBy, onGroupByChange)
+                        SettingsChoiceRow("Urutan folder", FoldersMode.values().map { it.label to it }, foldersMode, onFoldersModeChange)
+
+                        SettingsSectionTitle("Perilaku")
+                        SettingsSwitchRow("Konfirmasi sebelum hapus", "Jika dimatikan, item langsung masuk Recycle Bin tanpa dialog", confirmDelete, onConfirmDeleteChange)
+
+                        SettingsSectionTitle("Jendela dan integrasi sistem")
+                        SettingsSwitchRow("Terima file dari aplikasi lain", "Seret file dari aplikasi lain (mode split-screen / desktop) ke jendela ini untuk menyalinnya ke folder yang sedang dibuka", dragInEnabled, onDragInChange)
+                        SettingsSwitchRow("Pintasan folder di launcher", "Tekan lama ikon aplikasi untuk membuka folder yang disematkan", dynamicShortcuts, onDynamicShortcutsChange)
+                        Text(
+                            "Untuk membagikan file ke aplikasi lain, seret file dengan mouse sampai keluar dari jendela ini.",
+                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), modifier = Modifier.padding(vertical = 4.dp)
+                        )
+                        Row(modifier = Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = onOpenNewWindow) { Text("Buka jendela baru", fontSize = 12.sp) }
+                            OutlinedButton(onClick = onPinFolderShortcut) { Text("Pasang pintasan folder ini", fontSize = 12.sp) }
+                        }
+
+                        SettingsSectionTitle("Pintasan keyboard")
+                        Text(
+                            "Ketuk kombinasi untuk mengubahnya. Esc (batalkan pilihan) bersifat tetap.",
+                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), modifier = Modifier.padding(bottom = 6.dp)
+                        )
+                        ShortcutAction.values().forEach { a ->
+                            val current = bindings[a] ?: a.default
+                            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(a.label, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                if (current != a.default) TextButton(onClick = { onResetBinding(a) }) { Text("Reset", fontSize = 11.sp) }
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    modifier = Modifier.clickable { onRebind(a) }
+                                ) {
+                                    Text(bindingLabel(current), fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                                }
+                            }
+                        }
+                        TextButton(onClick = onResetAllBindings, modifier = Modifier.padding(top = 6.dp)) { Text("Kembalikan semua pintasan ke bawaan", fontSize = 12.sp) }
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
+                }
+            }
+        }
     }
 }
 

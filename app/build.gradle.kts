@@ -86,4 +86,5 @@ dependencies {
     implementation("com.github.junrar:junrar:7.5.5")
     implementation("com.caverock:androidsvg-aar:1.4")
     implementation("androidx.documentfile:documentfile:1.0.1")
+    implementation("com.google.android.gms:play-services-auth:21.2.0")
 }

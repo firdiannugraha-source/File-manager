@@ -7,3 +7,7 @@
 -dontwarn org.apache.commons.compress.**
 -dontwarn com.github.junrar.**
 -dontwarn com.caverock.androidsvg.**
+
+# Google Sign-In / Drive API
+-keep class com.google.android.gms.auth.** { *; }
+-keep class com.google.android.gms.common.** { *; }

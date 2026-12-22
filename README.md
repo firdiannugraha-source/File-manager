@@ -43,30 +43,18 @@ Built-in **Google Drive** integration uses Google Drive REST API v3 in OAuth **T
 
 ## Screenshots
 
-&lt;table&gt;
-  &lt;tr&gt;
-    &lt;th align=&quot;center&quot;&gt;Home &amp;amp; Quick Access&lt;/th&gt;
-    &lt;th align=&quot;center&quot;&gt;Details View &amp;amp; PDF Preview Pane&lt;/th&gt;
-  &lt;/tr&gt;
-  &lt;tr&gt;
-    &lt;td&gt;&lt;img src=&quot;docs/screenshots/home.jpg&quot; alt=&quot;FinManager Home&quot; width=&quot;100%&quot;&gt;&lt;/td&gt;
-    &lt;td&gt;&lt;img src=&quot;docs/screenshots/preview-pdf.jpg&quot; alt=&quot;FinManager PDF Preview&quot; width=&quot;100%&quot;&gt;&lt;/td&gt;
-  &lt;/tr&gt;
-  &lt;tr&gt;
-    &lt;th align=&quot;center&quot;&gt;Action Menu &amp;amp; Utilities&lt;/th&gt;
-    &lt;th align=&quot;center&quot;&gt;Multi-Window Drag &amp;amp; Drop&lt;/th&gt;
-  &lt;/tr&gt;
-  &lt;tr&gt;
-    &lt;td&gt;&lt;img src=&quot;docs/screenshots/%E2%80%8Baction-menu.jpg&quot; alt=&quot;FinManager Action Menu&quot; width=&quot;100%&quot;&gt;&lt;/td&gt;
-    &lt;td&gt;&lt;img src=&quot;docs/screenshots/%E2%80%8Bdrag-drop-split.jpg&quot; alt=&quot;FinManager Multi-Window Drag and Drop&quot; width=&quot;100%&quot;&gt;&lt;/td&gt;
-  &lt;/tr&gt;
-  &lt;tr&gt;
-    &lt;th align=&quot;center&quot; colspan=&quot;2&quot;&gt;Cross-App Drag &amp;amp; Drop (WhatsApp)&lt;/th&gt;
-  &lt;/tr&gt;
-  &lt;tr&gt;
-    &lt;td colspan=&quot;2&quot; align=&quot;center&quot;&gt;&lt;img src=&quot;docs/screenshots/%E2%80%8Bdrag-drop-app.jpg&quot; alt=&quot;FinManager Cross-App Drag and Drop&quot; width=&quot;100%&quot;&gt;&lt;/td&gt;
-  &lt;/tr&gt;
-&lt;/table&gt;
+| Home & Quick Access | Details View & PDF Preview Pane |
+| :---: | :---: |
+| [docs/screenshots/home.jpg] | [docs/screenshots/preview-pdf.jpg] |
+
+| Action Menu & Utilities | Multi-Window Drag & Drop |
+| :---: | :---: |
+| [docs/screenshots/%E2%80%8Baction-menu.jpg] | [docs/screenshots/%E2%80%8Bdrag-drop-split.jpg] |
+
+| Cross-App Drag & Drop (WhatsApp) |
+| :---: |
+| [docs/screenshots/%E2%80%8Bdrag-drop-app.jpg] |
+
 
 
 

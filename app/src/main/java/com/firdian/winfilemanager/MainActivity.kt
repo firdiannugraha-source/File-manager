@@ -53,6 +53,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import com.google.android.gms.auth.api.signin.GoogleSignIn
+import com.google.android.gms.auth.api.signin.GoogleSignInAccount
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -849,6 +851,8 @@ class MainActivity : ComponentActivity() {
     private val safGrantedUriState = mutableStateOf<Uri?>(null)
     private val cloudOpenUrisState = mutableStateOf<List<Uri>>(emptyList())
     private val cloudSaveUriState = mutableStateOf<Uri?>(null)
+    private val googleDriveAccountState = mutableStateOf<GoogleSignInAccount?>(null)
+    private val googleDriveAuthTickState = mutableStateOf(0)
     private val backgroundLockTick = mutableStateOf(0)
     private var suppressNextAutoLock = false
     private var isSecondaryWindow = false
@@ -878,6 +882,29 @@ class MainActivity : ComponentActivity() {
     private val cloudSaveLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             result.data?.data?.let { uri -> cloudSaveUriState.value = uri }
+        }
+    }
+
+    private val googleDriveSignInLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            try {
+                val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
+                val acc = task.result
+                googleDriveAccountState.value = acc
+                googleDriveAuthTickState.value++
+            } catch (e: Exception) {
+                Toast.makeText(
+                    this@MainActivity,
+                    "Login Google gagal: ${e.message ?: "Pastikan SHA-1 & OAuth Client Android sudah terdaftar di Google Cloud Console"}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private val googleDriveConsentLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            googleDriveAuthTickState.value++
         }
     }
 
@@ -955,7 +982,12 @@ class MainActivity : ComponentActivity() {
             val safGranted by safGrantedUriState
             val cloudOpenUris by cloudOpenUrisState
             val cloudSaveUri by cloudSaveUriState
+            val googleDriveAccount by googleDriveAccountState
+            val googleDriveAuthTick by googleDriveAuthTickState
             val bgLockCount by backgroundLockTick
+            LaunchedEffect(Unit) {
+                googleDriveAccountState.value = GoogleSignIn.getLastSignedInAccount(this@MainActivity)
+            }
             WinFileManagerTheme(darkTheme = isDarkMode) {
                 TabletFilesApp(
                     isDarkMode = isDarkMode,
@@ -1011,6 +1043,29 @@ class MainActivity : ComponentActivity() {
                             suppressNextAutoLock = false
                             Toast.makeText(this@MainActivity, "Tidak dapat membuka pemilih tujuan simpan", Toast.LENGTH_SHORT).show()
                         }
+                    },
+                    googleDriveAccount = googleDriveAccount,
+                    googleDriveAuthTick = googleDriveAuthTick,
+                    onRequestGoogleDriveSignIn = {
+                        suppressNextAutoLock = true
+                        try {
+                            googleDriveSignInLauncher.launch(buildGoogleDriveSignInIntent(this@MainActivity))
+                        } catch (_: Exception) {
+                            suppressNextAutoLock = false
+                            Toast.makeText(this@MainActivity, "Tidak dapat membuka Google Sign-In", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onRequestGoogleDriveConsent = { intent ->
+                        suppressNextAutoLock = true
+                        try {
+                            googleDriveConsentLauncher.launch(intent)
+                        } catch (_: Exception) {
+                            suppressNextAutoLock = false
+                        }
+                    },
+                    onGoogleDriveSignedOut = {
+                        googleDriveAccountState.value = null
+                        googleDriveAuthTickState.value++
                     },
                     onIncomingDirHandled = { incomingDirState.value = null },
                     onIncomingUriHandled = { incomingUriState.value = null }
@@ -1102,6 +1157,11 @@ fun TabletFilesApp(
     onRequestSafTree: (Intent) -> Unit = {},
     onRequestCloudOpen: () -> Unit = {},
     onRequestCloudSave: (String, String) -> Unit = { _, _ -> },
+    googleDriveAccount: GoogleSignInAccount? = null,
+    googleDriveAuthTick: Int = 0,
+    onRequestGoogleDriveSignIn: () -> Unit = {},
+    onRequestGoogleDriveConsent: (Intent) -> Unit = {},
+    onGoogleDriveSignedOut: () -> Unit = {},
     onIncomingDirHandled: () -> Unit = {},
     onIncomingUriHandled: () -> Unit = {}
 ) {
@@ -2259,7 +2319,7 @@ fun TabletFilesApp(
                     serverToBrowse = srv; onItemSelected()
                 }
             }
-            SidebarRow("Google Drive / Cloud", Icons.Rounded.Cloud, Color(0xFF1A73E8), false, false, false, cardBg) {
+            SidebarRow("Google Drive", Icons.Rounded.Cloud, Color(0xFF1A73E8), false, false, false, cardBg) {
                 showCloudDriveDialog = true
                 onItemSelected()
             }
@@ -3677,67 +3737,21 @@ fun TabletFilesApp(
 
     if (showCloudDriveDialog) {
         val selectedSingleFile = selectedFiles.singleOrNull()?.takeIf { it.isFile }
-        val targetFolderName = if (!activeTab.isHome && !activeTab.isRecycleBin && activeTab.dir.isDirectory) activeTab.dir.name.ifBlank { "Internal Storage" } else "Download"
-        AlertDialog(
-            onDismissRequest = { showCloudDriveDialog = false },
-            title = { Text("Google Drive / Cloud") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "Akses akun Google Drive (atau layanan cloud lain yang terpasang di HP) melalui pemilih file sistem Android — setiap pengguna otomatis membuka akunnya masing-masing.",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
-                    )
-                    Button(
-                        onClick = {
-                            showCloudDriveDialog = false
-                            onRequestCloudOpen()
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Ambil File ke $targetFolderName")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            if (selectedSingleFile != null) {
-                                showCloudDriveDialog = false
-                                cloudSaveSourceFile = selectedSingleFile
-                                val mime = android.webkit.MimeTypeMap.getSingleton()
-                                    .getMimeTypeFromExtension(selectedSingleFile.extension.lowercase())
-                                    ?: "*/*"
-                                onRequestCloudSave(selectedSingleFile.name, mime)
-                            } else {
-                                Toast.makeText(context, "Pilih 1 file di FinManager dulu sebelum mengunggah ke Drive", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(if (selectedSingleFile != null) "Simpan '${selectedSingleFile.name}' ke Drive" else "Simpan File Terpilih ke Drive")
-                    }
-                    TextButton(
-                        onClick = {
-                            showCloudDriveDialog = false
-                            val driveIntent = context.packageManager.getLaunchIntentForPackage("com.google.android.apps.docs")
-                            if (driveIntent != null) {
-                                context.startActivity(driveIntent)
-                            } else {
-                                Toast.makeText(context, "Aplikasi Google Drive tidak terpasang di perangkat ini", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Buka Aplikasi Google Drive")
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { showCloudDriveDialog = false }) { Text("Tutup") }
-            }
+        val targetDir = if (!activeTab.isHome && !activeTab.isRecycleBin && activeTab.dir.isDirectory && activeTab.dir.canWrite()) {
+            activeTab.dir
+        } else {
+            File(rootDir, "Download").apply { mkdirs() }
+        }
+        GoogleDriveBrowserDialog(
+            account = googleDriveAccount,
+            localTargetDir = targetDir,
+            selectedLocalFile = selectedSingleFile,
+            authSignalTick = googleDriveAuthTick,
+            onRequestSignIn = onRequestGoogleDriveSignIn,
+            onRequestConsent = onRequestGoogleDriveConsent,
+            onSignedOut = onGoogleDriveSignedOut,
+            onDownloaded = { refreshTrigger++ },
+            onDismiss = { showCloudDriveDialog = false }
         )
     }
 

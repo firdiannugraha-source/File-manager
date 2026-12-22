@@ -5,7 +5,7 @@
 
 
 
-> **A Dekstop Explorer–inspired Android file manager** built for tablets, touchscreens, and desktop environments (Samsung DeX, ChromeOS, and Android 14+ freeform windows) with full keyboard and mouse support.
+> **A Desktop Explorer–inspired Android file manager** built for tablets, touchscreens, and desktop environments (Samsung DeX, ChromeOS, and Android 14+ freeform windows) with full keyboard and mouse support.
 
 ---
 
@@ -13,10 +13,10 @@
 
 Get the latest **FinManager** APK using the links below:
 
-- **Stable Release (Latest APK):** [Download FinManager APK (GitHub Releases)](https://github.com/firdiannugraha-source/File-manager/releases/latest)
-- **Latest CI Build:** [Download `FinManager-APK` Artifact (GitHub Actions)](https://github.com/firdiannugraha-source/File-manager/actions/workflows/build.yml)
-- **Landing Page / GitHub Pages:** [View FinManager Showcase](https://firdiannugraha-source.github.io/File-manager/)
-- **Source Code:** [github.com/firdiannugraha-source/File-manager](https://github.com/firdiannugraha-source/File-manager)
+- **Stable Release (Latest APK):** [Download FinManager APK (GitHub Releases)](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Ffirdiannugraha-source%2FFile-manager%2Freleases%2Flatest)
+- **Latest CI Build:** [Download FinManager-APK Artifact (GitHub Actions)](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Ffirdiannugraha-source%2FFile-manager%2Factions%2Fworkflows%2Fbuild.yml)
+- **Landing Page / GitHub Pages:** [View FinManager Showcase](https://www.google.com/search?q=https%3A%2F%2Ffirdiannugraha-source.github.io%2FFile-manager%2F)
+- **Source Code:** [github.com/firdiannugraha-source/File-manager](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Ffirdiannugraha-source%2FFile-manager)
 
 ### Installation
 1. Download the `.apk` from **Releases**, or extract the **`FinManager-APK`** artifact from the **Actions** tab.
@@ -27,7 +27,7 @@ Get the latest **FinManager** APK using the links below:
 
 ## Overview
 
-**FinManager** (`com.firdian.winfilemanager`) brings a familiar **Windows Explorer** workflow to Android using **Jetpack Compose** and **Material 3**. It features multi-tab browsing, dual-panel split pane, rich built-in file previews, multi-format archive compression and extraction, cross-window/cross-app drag and drop, and comprehensive desktop-style keyboard shortcuts.
+**FinManager** (`com.firdian.winfilemanager`) brings a familiar **Desktop Explorer** workflow to Android using **Jetpack Compose** and **Material 3**. It features multi-tab browsing, dual-panel split pane, rich built-in file previews, multi-format archive compression and extraction, cross-window/cross-app drag and drop, and comprehensive desktop-style keyboard shortcuts.
 
 ---
 
@@ -51,12 +51,12 @@ Place the 5 screenshots inside `docs/screenshots/` in your GitHub repository wit
 
 ## Key Features
 
-### Windows Explorer–Style Interface & Navigation
+### Desktop Explorer–Style Interface & Navigation
 - **Full Multi-Tab Browsing:** Open multiple folders in tabs, duplicate tabs, close other/right tabs, and reopen recently closed tabs (`Ctrl+Shift+T`).
 - **Split Pane (Dual Panel):** View two directories side by side for faster copying and moving.
 - **Multi-Window & Desktop Ready:** Resizeable window with `PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI` (*New window*) and a `900×640dp` default layout tuned for Samsung DeX, ChromeOS, and Android 14+ desktop mode.
 - **Collapsible Sidebar & Breadcrumbs:** Quick Access / Pinned folders, Recent folders & files, Drives, Network servers, and accurate SD card breadcrumb navigation.
-- **Light & Dark Themes:** Windows-inspired palette featuring `#0067C0` (WinBlue) in light mode and `#60CDFF` in dark mode.
+- **Light & Dark Themes:** Desktop-inspired palette featuring `#0067C0` (WinBlue) in light mode and `#60CDFF` in dark mode.
 
 ### 8 View Modes & Organization
 - **8 View Modes:** *Extra large icons*, *Large icons*, *Medium icons*, *Small icons*, *List*, *Details*, *Tiles*, and *Content*.
@@ -66,7 +66,7 @@ Place the 5 screenshots inside `docs/screenshots/` in your GitHub repository wit
 - **Hidden Items Toggle:** Quickly show or hide dotfiles and hidden directories.
 
 ### Safe & Complete File Operations
-- **Core Operations & History:** *Copy*, *Cut*, *Paste*, *Undo/Redo*, multi-file *Share*, and a Windows-style *Command Bar*.
+- **Core Operations & History:** *Copy*, *Cut*, *Paste*, *Undo/Redo*, multi-file *Share*, and a Desktop-style *Command Bar*.
 - **Built-In Recycle Bin:** Deleted items move safely to `.FinManagerRecycleBin` with full *Restore* and *Empty Bin* support.
 - **Batch Rename & Folder Tools:** Rename multiple files at once, create a *New folder from selection*, and *Flatten folders*.
 - **Conflict & Validation Safeguards:** Prevents duplicate names on rename, blocks moving/copying a folder into itself, and provides conflict dialogs (*Replace*, *Skip*, or *Keep Both* with smart numbering).
@@ -179,7 +179,7 @@ To optionally sign your APK with a personal keystore, add these GitHub Repositor
 │       ├── AndroidManifest.xml          # Permissions, queries, FileProvider & multi-instance
 │       ├── java/com/firdian/winfilemanager/
 │       │   ├── MainActivity.kt          # Core FinManager UI & file management logic
-│       │   └── ui/theme/Theme.kt        # Windows-inspired Light/Dark themes
+│       │   └── ui/theme/Theme.kt        # Desktop-inspired Light/Dark themes
 │       └── res/                         # App icons, strings & file_paths
 ├── docs/screenshots/                    # Real device screenshots
 ├── CHANGELOG-BUGFIX.md                  # Bugfix & feature changelog

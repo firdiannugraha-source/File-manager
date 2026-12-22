@@ -847,6 +847,8 @@ class MainActivity : ComponentActivity() {
     private val incomingDirState = mutableStateOf<String?>(null)
     private val dragInHoverState = mutableStateOf(false)
     private val safGrantedUriState = mutableStateOf<Uri?>(null)
+    private val cloudOpenUrisState = mutableStateOf<List<Uri>>(emptyList())
+    private val cloudSaveUriState = mutableStateOf<Uri?>(null)
     private val backgroundLockTick = mutableStateOf(0)
     private var suppressNextAutoLock = false
     private var isSecondaryWindow = false
@@ -854,6 +856,28 @@ class MainActivity : ComponentActivity() {
     private val safTreeLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             result.data?.data?.let { uri -> safGrantedUriState.value = uri }
+        }
+    }
+
+    private val cloudOpenLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val uris = mutableListOf<Uri>()
+            val data = result.data
+            val clip = data?.clipData
+            if (clip != null) {
+                for (i in 0 until clip.itemCount) {
+                    clip.getItemAt(i).uri?.let { uris.add(it) }
+                }
+            } else {
+                data?.data?.let { uris.add(it) }
+            }
+            if (uris.isNotEmpty()) cloudOpenUrisState.value = uris
+        }
+    }
+
+    private val cloudSaveLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            result.data?.data?.let { uri -> cloudSaveUriState.value = uri }
         }
     }
 
@@ -929,6 +953,8 @@ class MainActivity : ComponentActivity() {
             val incomingDir by incomingDirState
             val dragIn by dragInHoverState
             val safGranted by safGrantedUriState
+            val cloudOpenUris by cloudOpenUrisState
+            val cloudSaveUri by cloudSaveUriState
             val bgLockCount by backgroundLockTick
             WinFileManagerTheme(darkTheme = isDarkMode) {
                 TabletFilesApp(
@@ -943,8 +969,12 @@ class MainActivity : ComponentActivity() {
                     isSecondaryWindow = isSecondaryWindow,
                     dragInHover = dragIn,
                     safGrantedUri = safGranted,
+                    cloudOpenUris = cloudOpenUris,
+                    cloudSaveUri = cloudSaveUri,
                     backgroundLockTick = bgLockCount,
                     onSafGrantHandled = { safGrantedUriState.value = null },
+                    onCloudOpenHandled = { cloudOpenUrisState.value = emptyList() },
+                    onCloudSaveHandled = { cloudSaveUriState.value = null },
                     onRequestSafTree = { intent ->
                         suppressNextAutoLock = true
                         try {
@@ -952,6 +982,34 @@ class MainActivity : ComponentActivity() {
                         } catch (_: Exception) {
                             suppressNextAutoLock = false
                             Toast.makeText(this@MainActivity, "Tidak dapat membuka pemilih folder SAF", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onRequestCloudOpen = {
+                        suppressNextAutoLock = true
+                        try {
+                            val pickerIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                            }
+                            cloudOpenLauncher.launch(pickerIntent)
+                        } catch (_: Exception) {
+                            suppressNextAutoLock = false
+                            Toast.makeText(this@MainActivity, "Tidak dapat membuka pemilih file sistem", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onRequestCloudSave = { fileName, mimeType ->
+                        suppressNextAutoLock = true
+                        try {
+                            val saveIntent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = mimeType.ifBlank { "*/*" }
+                                putExtra(Intent.EXTRA_TITLE, fileName)
+                            }
+                            cloudSaveLauncher.launch(saveIntent)
+                        } catch (_: Exception) {
+                            suppressNextAutoLock = false
+                            Toast.makeText(this@MainActivity, "Tidak dapat membuka pemilih tujuan simpan", Toast.LENGTH_SHORT).show()
                         }
                     },
                     onIncomingDirHandled = { incomingDirState.value = null },
@@ -1035,9 +1093,15 @@ fun TabletFilesApp(
     isSecondaryWindow: Boolean = false,
     dragInHover: Boolean = false,
     safGrantedUri: Uri? = null,
+    cloudOpenUris: List<Uri> = emptyList(),
+    cloudSaveUri: Uri? = null,
     backgroundLockTick: Int = 0,
     onSafGrantHandled: () -> Unit = {},
+    onCloudOpenHandled: () -> Unit = {},
+    onCloudSaveHandled: () -> Unit = {},
     onRequestSafTree: (Intent) -> Unit = {},
+    onRequestCloudOpen: () -> Unit = {},
+    onRequestCloudSave: (String, String) -> Unit = { _, _ -> },
     onIncomingDirHandled: () -> Unit = {},
     onIncomingUriHandled: () -> Unit = {}
 ) {
@@ -1080,6 +1144,8 @@ fun TabletFilesApp(
     var safReloadTick by remember { mutableStateOf(0) }
     var showSafBrowserDialog by remember { mutableStateOf(false) }
     var showSafPackageDialog by remember { mutableStateOf(false) }
+    var showCloudDriveDialog by remember { mutableStateOf(false) }
+    var cloudSaveSourceFile by remember { mutableStateOf<File?>(null) }
 
     LaunchedEffect(backgroundLockTick) {
         if (backgroundLockTick > 0 && autoLockBg) {
@@ -1104,6 +1170,85 @@ fun TabletFilesApp(
         showSafBrowserDialog = true
         Toast.makeText(context, "Akses SAF diberikan: ${grant.label}", Toast.LENGTH_SHORT).show()
         onSafGrantHandled()
+    }
+
+    LaunchedEffect(cloudOpenUris) {
+        if (cloudOpenUris.isEmpty()) return@LaunchedEffect
+        val targetDir = if (!activeTab.isHome && !activeTab.isRecycleBin && activeTab.dir.isDirectory && activeTab.dir.canWrite()) {
+            activeTab.dir
+        } else {
+            File(rootDir, "Download").apply { mkdirs() }
+        }
+        val uris = cloudOpenUris.toList()
+        onCloudOpenHandled()
+        activeJob = scope.launch {
+            busyMessage = "Mengunduh ${uris.size} file dari Cloud..."
+            busyProgress = null
+            val self = coroutineContext[Job]
+            val copiedCount = try {
+                withContext(Dispatchers.IO) {
+                    var ok = 0
+                    for (u in uris) {
+                        try {
+                            val clean = sanitizeDroppedName(queryDisplayName(context, u) ?: u.lastPathSegment)
+                            val dot = clean.lastIndexOf('.')
+                            val out = uniqueFile(
+                                targetDir,
+                                if (dot > 0) clean.substring(0, dot) else clean,
+                                if (dot > 0) clean.substring(dot) else ""
+                            )
+                            context.contentResolver.openInputStream(u)?.use { input ->
+                                out.outputStream().use { output -> input.copyTo(output) }
+                            }
+                            if (out.exists() && out.length() >= 0L) ok++
+                        } catch (_: Exception) {}
+                    }
+                    ok
+                }
+            } finally {
+                if (activeJob === self || activeJob == null) { busyMessage = null; activeJob = null }
+            }
+            if (copiedCount > 0) {
+                refreshTrigger++
+                Toast.makeText(context, "$copiedCount file disimpan ke ${targetDir.name}", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "Gagal mengambil file dari Google Drive / Cloud", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    LaunchedEffect(cloudSaveUri) {
+        val destUri = cloudSaveUri ?: return@LaunchedEffect
+        val srcFile = cloudSaveSourceFile
+        onCloudSaveHandled()
+        cloudSaveSourceFile = null
+        if (srcFile == null || !srcFile.isFile) {
+            Toast.makeText(context, "File sumber tidak ditemukan", Toast.LENGTH_SHORT).show()
+            return@LaunchedEffect
+        }
+        activeJob = scope.launch {
+            busyMessage = "Menyimpan ${srcFile.name} ke Cloud..."
+            busyProgress = null
+            val self = coroutineContext[Job]
+            val ok = try {
+                withContext(Dispatchers.IO) {
+                    try {
+                        context.contentResolver.openOutputStream(destUri)?.use { output ->
+                            srcFile.inputStream().use { input -> input.copyTo(output) }
+                        } != null
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+            } finally {
+                if (activeJob === self || activeJob == null) { busyMessage = null; activeJob = null }
+            }
+            Toast.makeText(
+                context,
+                if (ok) "${srcFile.name} berhasil disimpan ke Cloud / Google Drive" else "Gagal menyimpan ke Cloud / Google Drive",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     LaunchedEffect(showSafBrowserDialog, activeSafGrant, safPathStack, safReloadTick) {
@@ -2113,6 +2258,10 @@ fun TabletFilesApp(
                 SidebarRow(srv.name, Icons.Rounded.Cloud, Color(0xFF0288D1), false, false, false, cardBg) {
                     serverToBrowse = srv; onItemSelected()
                 }
+            }
+            SidebarRow("Google Drive / Cloud", Icons.Rounded.Cloud, Color(0xFF1A73E8), false, false, false, cardBg) {
+                showCloudDriveDialog = true
+                onItemSelected()
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -3522,6 +3671,72 @@ fun TabletFilesApp(
                     }) { Text("Hapus", color = Color(0xFFE53935)) }
                     TextButton(onClick = { serverToBrowse = null }) { Text("Tutup") }
                 }
+            }
+        )
+    }
+
+    if (showCloudDriveDialog) {
+        val selectedSingleFile = selectedFiles.singleOrNull()?.takeIf { it.isFile }
+        val targetFolderName = if (!activeTab.isHome && !activeTab.isRecycleBin && activeTab.dir.isDirectory) activeTab.dir.name.ifBlank { "Internal Storage" } else "Download"
+        AlertDialog(
+            onDismissRequest = { showCloudDriveDialog = false },
+            title = { Text("Google Drive / Cloud") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Akses akun Google Drive (atau layanan cloud lain yang terpasang di HP) melalui pemilih file sistem Android — setiap pengguna otomatis membuka akunnya masing-masing.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
+                    )
+                    Button(
+                        onClick = {
+                            showCloudDriveDialog = false
+                            onRequestCloudOpen()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Ambil File ke $targetFolderName")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            if (selectedSingleFile != null) {
+                                showCloudDriveDialog = false
+                                cloudSaveSourceFile = selectedSingleFile
+                                val mime = android.webkit.MimeTypeMap.getSingleton()
+                                    .getMimeTypeFromExtension(selectedSingleFile.extension.lowercase())
+                                    ?: "*/*"
+                                onRequestCloudSave(selectedSingleFile.name, mime)
+                            } else {
+                                Toast.makeText(context, "Pilih 1 file di FinManager dulu sebelum mengunggah ke Drive", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(if (selectedSingleFile != null) "Simpan '${selectedSingleFile.name}' ke Drive" else "Simpan File Terpilih ke Drive")
+                    }
+                    TextButton(
+                        onClick = {
+                            showCloudDriveDialog = false
+                            val driveIntent = context.packageManager.getLaunchIntentForPackage("com.google.android.apps.docs")
+                            if (driveIntent != null) {
+                                context.startActivity(driveIntent)
+                            } else {
+                                Toast.makeText(context, "Aplikasi Google Drive tidak terpasang di perangkat ini", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Buka Aplikasi Google Drive")
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showCloudDriveDialog = false }) { Text("Tutup") }
             }
         )
     }

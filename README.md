@@ -13,16 +13,25 @@
 
 Get the latest **FinManager** APK using the links below:
 
-- **Stable Release (Latest APK):** [Download FinManager APK (GitHub Releases)](https://github.com/firdiannugraha-source/File-manager/releases/latest)
-- **Latest CI Build:** [Download `FinManager-APK` Artifact (GitHub Actions)](https://github.com/firdiannugraha-source/File-manager/actions/workflows/build.yml)
-- **Landing Page / GitHub Pages:** [View FinManager Showcase](https://firdiannugraha-source.github.io/File-manager/)
-- **Source Code:** [github.com/firdiannugraha-source/File-manager](https://github.com/firdiannugraha-source/File-manager)
+- **Stable Release (Latest APK):** [Download FinManager APK (GitHub Releases)](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Ffirdiannugraha-source%2FFile-manager%2Freleases%2Flatest)
+- **Latest CI Build:** [Download FinManager-APK Artifact (GitHub Actions)](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Ffirdiannugraha-source%2FFile-manager%2Factions%2Fworkflows%2Fbuild.yml)
+- **Landing Page / GitHub Pages:** [View FinManager Showcase](https://www.google.com/search?q=https%3A%2F%2Ffirdiannugraha-source.github.io%2FFile-manager%2F)
+- **Source Code:** [github.com/firdiannugraha-source/File-manager](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Ffirdiannugraha-source%2FFile-manager)
 
 
 ### Installation
 1. Download the `.apk` from **Releases**, or extract the **`FinManager-APK`** artifact from the **Actions** tab.
 2. Open the APK on your Android device (allow *Install from unknown sources* if prompted).
 3. On first launch, grant full storage access (*All files access* on Android 11+ or storage permissions on Android 8–10) so FinManager can manage internal storage and SD cards.
+
+---
+
+## Google Drive Storage Access (Limited to 100 Users)
+
+Built-in **Google Drive** integration uses Google Drive REST API v3 in OAuth **Testing mode**, which limits access to **100 registered Gmail accounts**.
+
+- **To activate Google Drive storage on your account**, please email **[firdiannugraha@gmail.com](mailto:firdiannugraha@gmail.com)** with your **Gmail address** to be added as an authorized test user.
+- *(Ingin mengaktifkan fitur penyimpanan **Google Drive** di FinManager? Silakan hubungi **[firdiannugraha@gmail.com](mailto:firdiannugraha@gmail.com)** dengan menyertakan alamat Gmail kamu untuk didaftarkan. Kuota terbatas hanya untuk **100 pengguna** pertama.)*
 
 ---
 
@@ -34,30 +43,30 @@ Get the latest **FinManager** APK using the links below:
 
 ## Screenshots
 
-<table>
-  <tr>
-    <th align="center">Home &amp; Quick Access</th>
-    <th align="center">Details View &amp; PDF Preview Pane</th>
-  </tr>
-  <tr>
-    <td><img src="docs/screenshots/home.jpg" alt="FinManager Home" width="100%"></td>
-    <td><img src="docs/screenshots/preview-pdf.jpg" alt="FinManager PDF Preview" width="100%"></td>
-  </tr>
-  <tr>
-    <th align="center">Action Menu &amp; Utilities</th>
-    <th align="center">Multi-Window Drag &amp; Drop</th>
-  </tr>
-  <tr>
-    <td><img src="docs/screenshots/%E2%80%8Baction-menu.jpg" alt="FinManager Action Menu" width="100%"></td>
-    <td><img src="docs/screenshots/%E2%80%8Bdrag-drop-split.jpg" alt="FinManager Multi-Window Drag and Drop" width="100%"></td>
-  </tr>
-  <tr>
-    <th align="center" colspan="2">Cross-App Drag &amp; Drop (WhatsApp)</th>
-  </tr>
-  <tr>
-    <td colspan="2" align="center"><img src="docs/screenshots/%E2%80%8Bdrag-drop-app.jpg" alt="FinManager Cross-App Drag and Drop" width="100%"></td>
-  </tr>
-</table>
+&lt;table&gt;
+  &lt;tr&gt;
+    &lt;th align=&quot;center&quot;&gt;Home &amp;amp; Quick Access&lt;/th&gt;
+    &lt;th align=&quot;center&quot;&gt;Details View &amp;amp; PDF Preview Pane&lt;/th&gt;
+  &lt;/tr&gt;
+  &lt;tr&gt;
+    &lt;td&gt;&lt;img src=&quot;docs/screenshots/home.jpg&quot; alt=&quot;FinManager Home&quot; width=&quot;100%&quot;&gt;&lt;/td&gt;
+    &lt;td&gt;&lt;img src=&quot;docs/screenshots/preview-pdf.jpg&quot; alt=&quot;FinManager PDF Preview&quot; width=&quot;100%&quot;&gt;&lt;/td&gt;
+  &lt;/tr&gt;
+  &lt;tr&gt;
+    &lt;th align=&quot;center&quot;&gt;Action Menu &amp;amp; Utilities&lt;/th&gt;
+    &lt;th align=&quot;center&quot;&gt;Multi-Window Drag &amp;amp; Drop&lt;/th&gt;
+  &lt;/tr&gt;
+  &lt;tr&gt;
+    &lt;td&gt;&lt;img src=&quot;docs/screenshots/%E2%80%8Baction-menu.jpg&quot; alt=&quot;FinManager Action Menu&quot; width=&quot;100%&quot;&gt;&lt;/td&gt;
+    &lt;td&gt;&lt;img src=&quot;docs/screenshots/%E2%80%8Bdrag-drop-split.jpg&quot; alt=&quot;FinManager Multi-Window Drag and Drop&quot; width=&quot;100%&quot;&gt;&lt;/td&gt;
+  &lt;/tr&gt;
+  &lt;tr&gt;
+    &lt;th align=&quot;center&quot; colspan=&quot;2&quot;&gt;Cross-App Drag &amp;amp; Drop (WhatsApp)&lt;/th&gt;
+  &lt;/tr&gt;
+  &lt;tr&gt;
+    &lt;td colspan=&quot;2&quot; align=&quot;center&quot;&gt;&lt;img src=&quot;docs/screenshots/%E2%80%8Bdrag-drop-app.jpg&quot; alt=&quot;FinManager Cross-App Drag and Drop&quot; width=&quot;100%&quot;&gt;&lt;/td&gt;
+  &lt;/tr&gt;
+&lt;/table&gt;
 
 
 
@@ -167,11 +176,11 @@ Get the latest **FinManager** APK using the links below:
 ```bash
 git clone https://github.com/firdiannugraha-source/File-manager.git
 cd File-manager
-gradle assembleDebug
+gradle assembleRelease
 ```
 
 The built APK will be located at:
-`app/build/outputs/apk/debug/app-debug.apk`
+`app/build/outputs/apk/release/app-release.apk`
 
 ### Automated Builds via GitHub Actions
 This repository includes `.github/workflows/build.yml`, which automatically builds the APK on every push to `main`/`master` or via manual trigger (`workflow_dispatch`). Version numbers (`versionCode` & `versionName = "1.0.<run>"`) increment automatically using `GITHUB_RUN_NUMBER`.

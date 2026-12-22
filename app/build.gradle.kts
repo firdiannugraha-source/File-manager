@@ -36,7 +36,13 @@ android {
             }
         }
         getByName("release") {
+            isDebuggable = false
             isMinifyEnabled = false
+            isShrinkResources = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
             val keystoreFile = file("${rootDir}/keystore.jks")
             if (keystoreFile.exists() && keystoreFile.length() > 0L) {
                 signingConfig = signingConfigs.getByName("release")
@@ -73,7 +79,6 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("net.lingala.zip4j:zip4j:2.11.5")
-
 
     // Library untuk ekstrak .7z, .tar, .gz, .rar
     implementation("org.apache.commons:commons-compress:1.26.2")

@@ -2302,6 +2302,8 @@ fun TabletFilesApp(
                 }
             }
 
+            SidebarRow(if (trashEntries.isNotEmpty()) "Recycle Bin (${trashEntries.size})" else "Recycle Bin", Icons.Rounded.DeleteOutline, Color(0xFFE53935), !showCloudDriveDialog && activeTab.isRecycleBin, false, false, cardBg) { navigateTo(false, recycleBinDir, true); onItemSelected() }
+
             Spacer(modifier = Modifier.height(14.dp))
             Text("Drives", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f), modifier = Modifier.padding(start = 10.dp, bottom = 6.dp))
             availableDrives.forEach { drive ->
@@ -2325,43 +2327,6 @@ fun TabletFilesApp(
                 onItemSelected()
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
-            SidebarRow(
-                if (vaultMasterKey != null) "Brankas (Terbuka)" else "Brankas (Vault)",
-                if (vaultMasterKey != null) Icons.Rounded.LockOpen else Icons.Rounded.EnhancedEncryption,
-                Color(0xFF00897B),
-                false,
-                false,
-                false,
-                cardBg
-            ) {
-                when {
-                    !pinConfigured -> { pendingVaultFiles = emptyList(); pendingOpenVault = true; showSetupPinDialog = true }
-                    vaultMasterKey == null -> { pendingVaultFiles = emptyList(); pendingOpenVault = true; showVaultUnlockOverlay = true }
-                    else -> showVaultDialog = true
-                }
-                onItemSelected()
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                SidebarRow(
-                    if (safGrants.isNotEmpty()) "Android/data (${safGrants.size})" else "Android/data (SAF)",
-                    Icons.Rounded.AdminPanelSettings,
-                    Color(0xFFF57C00),
-                    false,
-                    false,
-                    false,
-                    cardBg
-                ) {
-                    safGrants = loadSafGrants(context)
-                    if (activeSafGrant == null) {
-                        activeSafGrant = safGrants.firstOrNull()
-                        activeSafGrant?.let { safPathStack = listOf(it.label to it.uri) }
-                    }
-                    showSafBrowserDialog = true
-                    onItemSelected()
-                }
-            }
-            SidebarRow(if (trashEntries.isNotEmpty()) "Recycle Bin (${trashEntries.size})" else "Recycle Bin", Icons.Rounded.DeleteOutline, Color(0xFFE53935), !showCloudDriveDialog && activeTab.isRecycleBin, false, false, cardBg) { navigateTo(false, recycleBinDir, true); onItemSelected() }
 
             Spacer(modifier = Modifier.weight(1f))
             Text("firdian nugraha", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f), modifier = Modifier.padding(start = 10.dp, top = 16.dp))
@@ -2739,10 +2704,6 @@ fun TabletFilesApp(
             compressZipName = if (selNow.size == 1) selNow.first().nameWithoutExtension else "archive"
             showCompressDialog = true
         },
-        PaletteCmd("Kunci ke Brankas (AES-256)", "", inFolderNow && selNow.any { it.isFile }) {
-            requestLockFilesIntoVault(selNow.filter { it.isFile })
-        },
-        PaletteCmd("Buka Brankas Terenkripsi", "") { requestOpenVault() },
         PaletteCmd("Akses Android/data & obb (SAF)", "") {
             safGrants = loadSafGrants(context)
             if (activeSafGrant == null) {
@@ -2798,8 +2759,6 @@ fun TabletFilesApp(
         list.add("Folder baru dari item terpilih" to { folderFromSelectionTargets = targets; folderFromSelectionName = "Folder baru" })
         if (isArchiveFile(f)) list.add("Ekstrak pintar" to { extractSmart(f) })
         list.add("Kompres ke 7z" to { compressSevenZip(targets) })
-        val vaultFiles = targets.filter { it.isFile }
-        if (vaultFiles.isNotEmpty()) list.add("Kunci ke Brankas (AES-256)" to { requestLockFilesIntoVault(vaultFiles) })
         if (isImageFile(f)) {
             list.add("Jadikan wallpaper" to { setAsWallpaper(f, false) })
             list.add("Jadikan layar kunci" to { setAsWallpaper(f, true) })

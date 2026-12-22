@@ -703,18 +703,64 @@ fun getRecycleBinDir(rootDir: File): File {
 
 fun getAvailableDrives(context: Context, internalRoot: File): List<DriveItem> {
     val drives = mutableListOf(DriveItem("Internal Storage", internalRoot, true))
+    val seen = mutableSetOf<String>()
+    try { seen.add(internalRoot.canonicalPath) } catch (_: Exception) { seen.add(internalRoot.absolutePath) }
+
+    fun tryAddDrive(dir: File?, labelHint: String? = null) {
+        if (dir == null || !dir.exists()) return
+        val key = try { dir.canonicalPath } catch (_: Exception) { dir.absolutePath }
+        if (key in seen) return
+        if (dir.canRead() || dir.listFiles() != null) {
+            seen.add(key)
+            val label = labelHint?.takeIf { it.isNotBlank() } ?: "USB / OTG ${drives.size}"
+            drives.add(DriveItem(label, dir, false))
+        }
+    }
+
+    // 1. StorageManager (paling akurat di Android 11–15 / Xiaomi HyperOS / Samsung OneUI untuk USB OTG & SD Card)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        try {
+            val sm = context.getSystemService(Context.STORAGE_SERVICE) as? android.os.storage.StorageManager
+            sm?.storageVolumes?.forEach { vol ->
+                if (!vol.isPrimary && vol.state == Environment.MEDIA_MOUNTED) {
+                    val volDir = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        vol.directory
+                    } else {
+                        try {
+                            val m = vol.javaClass.getMethod("getPathFile")
+                            m.invoke(vol) as? File
+                        } catch (_: Exception) {
+                            vol.uuid?.let { File("/storage/$it") }
+                        }
+                    }
+                    val desc = try { vol.getDescription(context) } catch (_: Exception) { null }
+                    tryAddDrive(volDir, desc)
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    // 2. Fallback: scan langsung /storage/<UUID> (untuk OTG yang tidak melapor di getExternalFilesDirs)
+    try {
+        File("/storage").listFiles()?.forEach { child ->
+            val n = child.name.lowercase()
+            if (child.isDirectory && n !in setOf("emulated", "self", "knox-emulated", "enc_emulated", "sdcard0")) {
+                tryAddDrive(child, "USB / OTG (${child.name})")
+            }
+        }
+    } catch (_: Exception) {}
+
+    // 3. Fallback: getExternalFilesDirs(null)
     try {
         val extDirs = context.getExternalFilesDirs(null)
         extDirs.drop(1).forEachIndexed { idx, appDir ->
             if (appDir != null) {
                 val rootPath = appDir.absolutePath.substringBefore("/Android/data")
-                val sdRoot = File(rootPath)
-                if (sdRoot.exists() && sdRoot.canRead()) {
-                    drives.add(DriveItem("External / OTG ${idx + 1}", sdRoot, false))
-                }
+                tryAddDrive(File(rootPath), "External / OTG ${idx + 1}")
             }
         }
     } catch (_: Exception) {}
+
     return drives
 }
 
@@ -1174,7 +1220,32 @@ fun TabletFilesApp(
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val rootDir = remember { Environment.getExternalStorageDirectory() }
     val recycleBinDir = remember { getRecycleBinDir(rootDir) }
-    val availableDrives = remember { getAvailableDrives(context, rootDir) }
+    var driveRefreshTick by remember { mutableStateOf(0) }
+    DisposableEffect(context) {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                driveRefreshTick++
+            }
+        }
+        val filter = android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_MEDIA_MOUNTED)
+            addAction(Intent.ACTION_MEDIA_UNMOUNTED)
+            addAction(Intent.ACTION_MEDIA_REMOVED)
+            addAction(Intent.ACTION_MEDIA_EJECT)
+            addDataScheme("file")
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                context.registerReceiver(receiver, filter)
+            }
+        } catch (_: Exception) {}
+        onDispose {
+            try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
+        }
+    }
+    val availableDrives = remember(resumeTick, driveRefreshTick) { getAvailableDrives(context, rootDir) }
     val rootFocusRequester = remember { FocusRequester() }
     val searchFocusRequester = remember { FocusRequester() }
 

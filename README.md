@@ -13,11 +13,11 @@
 
 Get the latest **FinManager** APK using the links below:
 
-- **Stable Release (Latest APK):** [Download FinManager APK (GitHub Releases)](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Ffirdiannugraha-source%2FFile-manager%2Freleases%2Flatest)
-- **Latest CI Build:** [Download FinManager-APK Artifact (GitHub Actions)](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Ffirdiannugraha-source%2FFile-manager%2Factions%2Fworkflows%2Fbuild.yml)
-- **Landing Page / GitHub Pages:** [View FinManager Showcase](https://www.google.com/search?q=https%3A%2F%2Ffirdiannugraha-source.github.io%2FFile-manager%2F)
-- **Source Code:** [github.com/firdiannugraha-source/File-manager](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Ffirdiannugraha-source%2FFile-manager)
-
+- **Stable Release (Latest APK):** [Download FinManager APK (GitHub Releases)](https://github.com/firdiannugraha-source/File-manager/releases/latest)
+- **Latest CI Build:** [Download `FinManager-APK` Artifact (GitHub Actions)](https://github.com/firdiannugraha-source/File-manager/actions/workflows/build.yml)
+- **Landing Page / GitHub Pages:** [View FinManager Showcase](https://firdiannugraha-source.github.io/File-manager/)
+- **Source Code:** [github.com/firdiannugraha-source/File-manager](https://github.com/firdiannugraha-source/File-manager)
+-
 
 ### Installation
 1. Download the `.apk` from **Releases**, or extract the **`FinManager-APK`** artifact from the **Actions** tab.

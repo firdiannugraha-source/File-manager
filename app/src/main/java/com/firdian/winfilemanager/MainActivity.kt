@@ -1172,85 +1172,6 @@ fun TabletFilesApp(
         onSafGrantHandled()
     }
 
-    LaunchedEffect(cloudOpenUris) {
-        if (cloudOpenUris.isEmpty()) return@LaunchedEffect
-        val targetDir = if (!activeTab.isHome && !activeTab.isRecycleBin && activeTab.dir.isDirectory && activeTab.dir.canWrite()) {
-            activeTab.dir
-        } else {
-            File(rootDir, "Download").apply { mkdirs() }
-        }
-        val uris = cloudOpenUris.toList()
-        onCloudOpenHandled()
-        activeJob = scope.launch {
-            busyMessage = "Mengunduh ${uris.size} file dari Cloud..."
-            busyProgress = null
-            val self = coroutineContext[Job]
-            val copiedCount = try {
-                withContext(Dispatchers.IO) {
-                    var ok = 0
-                    for (u in uris) {
-                        try {
-                            val clean = sanitizeDroppedName(queryDisplayName(context, u) ?: u.lastPathSegment)
-                            val dot = clean.lastIndexOf('.')
-                            val out = uniqueFile(
-                                targetDir,
-                                if (dot > 0) clean.substring(0, dot) else clean,
-                                if (dot > 0) clean.substring(dot) else ""
-                            )
-                            context.contentResolver.openInputStream(u)?.use { input ->
-                                out.outputStream().use { output -> input.copyTo(output) }
-                            }
-                            if (out.exists() && out.length() >= 0L) ok++
-                        } catch (_: Exception) {}
-                    }
-                    ok
-                }
-            } finally {
-                if (activeJob === self || activeJob == null) { busyMessage = null; activeJob = null }
-            }
-            if (copiedCount > 0) {
-                refreshTrigger++
-                Toast.makeText(context, "$copiedCount file disimpan ke ${targetDir.name}", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(context, "Gagal mengambil file dari Google Drive / Cloud", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    LaunchedEffect(cloudSaveUri) {
-        val destUri = cloudSaveUri ?: return@LaunchedEffect
-        val srcFile = cloudSaveSourceFile
-        onCloudSaveHandled()
-        cloudSaveSourceFile = null
-        if (srcFile == null || !srcFile.isFile) {
-            Toast.makeText(context, "File sumber tidak ditemukan", Toast.LENGTH_SHORT).show()
-            return@LaunchedEffect
-        }
-        activeJob = scope.launch {
-            busyMessage = "Menyimpan ${srcFile.name} ke Cloud..."
-            busyProgress = null
-            val self = coroutineContext[Job]
-            val ok = try {
-                withContext(Dispatchers.IO) {
-                    try {
-                        context.contentResolver.openOutputStream(destUri)?.use { output ->
-                            srcFile.inputStream().use { input -> input.copyTo(output) }
-                        } != null
-                    } catch (_: Exception) {
-                        false
-                    }
-                }
-            } finally {
-                if (activeJob === self || activeJob == null) { busyMessage = null; activeJob = null }
-            }
-            Toast.makeText(
-                context,
-                if (ok) "${srcFile.name} berhasil disimpan ke Cloud / Google Drive" else "Gagal menyimpan ke Cloud / Google Drive",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
-    }
-
     LaunchedEffect(showSafBrowserDialog, activeSafGrant, safPathStack, safReloadTick) {
         if (showSafBrowserDialog && safPathStack.isNotEmpty()) {
             val cur = safPathStack.last()
@@ -1361,6 +1282,85 @@ fun TabletFilesApp(
     var busyMessage by remember { mutableStateOf<String?>(null) }
     var busyProgress by remember { mutableStateOf<Float?>(null) }
     var activeJob by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(cloudOpenUris) {
+        if (cloudOpenUris.isEmpty()) return@LaunchedEffect
+        val targetDir = if (!activeTab.isHome && !activeTab.isRecycleBin && activeTab.dir.isDirectory && activeTab.dir.canWrite()) {
+            activeTab.dir
+        } else {
+            File(rootDir, "Download").apply { mkdirs() }
+        }
+        val uris = cloudOpenUris.toList()
+        onCloudOpenHandled()
+        activeJob = scope.launch {
+            busyMessage = "Mengunduh ${uris.size} file dari Cloud..."
+            busyProgress = null
+            val self = coroutineContext[Job]
+            val copiedCount = try {
+                withContext(Dispatchers.IO) {
+                    var ok = 0
+                    for (u in uris) {
+                        try {
+                            val clean = sanitizeDroppedName(queryDisplayName(context, u) ?: u.lastPathSegment)
+                            val dot = clean.lastIndexOf('.')
+                            val out = uniqueFile(
+                                targetDir,
+                                if (dot > 0) clean.substring(0, dot) else clean,
+                                if (dot > 0) clean.substring(dot) else ""
+                            )
+                            context.contentResolver.openInputStream(u)?.use { input ->
+                                out.outputStream().use { output -> input.copyTo(output) }
+                            }
+                            if (out.exists() && out.length() >= 0L) ok++
+                        } catch (_: Exception) {}
+                    }
+                    ok
+                }
+            } finally {
+                if (activeJob === self || activeJob == null) { busyMessage = null; activeJob = null }
+            }
+            if (copiedCount > 0) {
+                refreshTrigger++
+                Toast.makeText(context, "$copiedCount file disimpan ke ${targetDir.name}", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "Gagal mengambil file dari Google Drive / Cloud", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    LaunchedEffect(cloudSaveUri) {
+        val destUri = cloudSaveUri ?: return@LaunchedEffect
+        val srcFile = cloudSaveSourceFile
+        onCloudSaveHandled()
+        cloudSaveSourceFile = null
+        if (srcFile == null || !srcFile.isFile) {
+            Toast.makeText(context, "File sumber tidak ditemukan", Toast.LENGTH_SHORT).show()
+            return@LaunchedEffect
+        }
+        activeJob = scope.launch {
+            busyMessage = "Menyimpan ${srcFile.name} ke Cloud..."
+            busyProgress = null
+            val self = coroutineContext[Job]
+            val ok = try {
+                withContext(Dispatchers.IO) {
+                    try {
+                        context.contentResolver.openOutputStream(destUri)?.use { output ->
+                            srcFile.inputStream().use { input -> input.copyTo(output) }
+                        } != null
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+            } finally {
+                if (activeJob === self || activeJob == null) { busyMessage = null; activeJob = null }
+            }
+            Toast.makeText(
+                context,
+                if (ok) "${srcFile.name} berhasil disimpan ke Cloud / Google Drive" else "Gagal menyimpan ke Cloud / Google Drive",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
 
     var undoStack by remember { mutableStateOf<List<UndoAction>>(emptyList()) }
 

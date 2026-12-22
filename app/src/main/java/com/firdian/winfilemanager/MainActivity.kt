@@ -1523,7 +1523,7 @@ fun TabletFilesApp(
     val cardBg = if (isDarkMode) Color(0xFF2B2B2B) else Color(0xFFFFFFFF)
     val borderColor = if (isDarkMode) Color(0xFF3A3A3A) else Color(0xFFE1E5EC)
     val accentBlue = Color(0xFF0067C0)
-    val selectedBg = if (isDarkMode) Color(0xFF004578) else Color(0xFFE3F2FD)
+    val selectedBg = if (isDarkMode) Color(0xFF005A9E) else Color(0xFFBBDEFB)
 
     val defaultPinnedItems = remember {
         listOf(
@@ -2302,8 +2302,6 @@ fun TabletFilesApp(
                 }
             }
 
-            SidebarRow(if (trashEntries.isNotEmpty()) "Recycle Bin (${trashEntries.size})" else "Recycle Bin", Icons.Rounded.DeleteOutline, Color(0xFFE53935), !showCloudDriveDialog && activeTab.isRecycleBin, false, false, cardBg) { navigateTo(false, recycleBinDir, true); onItemSelected() }
-
             Spacer(modifier = Modifier.height(14.dp))
             Text("Drives", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f), modifier = Modifier.padding(start = 10.dp, bottom = 6.dp))
             availableDrives.forEach { drive ->
@@ -2327,6 +2325,9 @@ fun TabletFilesApp(
                 onItemSelected()
             }
 
+
+            Spacer(modifier = Modifier.height(8.dp))
+            SidebarRow(if (trashEntries.isNotEmpty()) "Recycle Bin (${trashEntries.size})" else "Recycle Bin", Icons.Rounded.DeleteOutline, Color(0xFFE53935), !showCloudDriveDialog && activeTab.isRecycleBin, false, false, cardBg) { navigateTo(false, recycleBinDir, true); onItemSelected() }
 
             Spacer(modifier = Modifier.weight(1f))
             Text("firdian nugraha", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f), modifier = Modifier.padding(start = 10.dp, top = 16.dp))
@@ -2662,14 +2663,62 @@ fun TabletFilesApp(
         }
     }
 
+    /** Tentukan MIME type akurat agar drag lintas aplikasi (WhatsApp, Chrome/GitHub, dll.) menerima semua jenis file. */
+    fun resolveDragMimeType(file: File): String {
+        val ext = file.extension.lowercase()
+        val mapped = when (ext) {
+            "kt", "kts", "java", "py", "js", "jsx", "ts", "tsx", "c", "cpp", "h", "hpp",
+            "cs", "go", "rs", "php", "rb", "swift", "sql", "sh", "bat", "ps1", "ini",
+            "cfg", "conf", "toml", "yaml", "yml", "gradle", "pro", "properties", "md",
+            "log", "env", "txt" -> "text/plain"
+            "html", "htm" -> "text/html"
+            "css" -> "text/css"
+            "csv" -> "text/csv"
+            "json" -> "application/json"
+            "xml", "svg" -> if (ext == "svg") "image/svg+xml" else "text/xml"
+            "pdf" -> "application/pdf"
+            "doc" -> "application/msword"
+            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            "xls" -> "application/vnd.ms-excel"
+            "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            "ppt" -> "application/vnd.ms-powerpoint"
+            "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            "zip" -> "application/zip"
+            "rar" -> "application/x-rar-compressed"
+            "7z" -> "application/x-7z-compressed"
+            "tar" -> "application/x-tar"
+            "gz", "tgz" -> "application/gzip"
+            "apk" -> "application/vnd.android.package-archive"
+            "webp" -> "image/webp"
+            "heic", "heif" -> "image/heic"
+            "mkv" -> "video/x-matroska"
+            else -> null
+        }
+        return mapped
+            ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            ?: "application/octet-stream"
+    }
+
     /** Mulai drag sistem (lintas aplikasi). Hanya file; folder tidak bisa diberikan lewat URI. */
     fun startSystemDrag(files: List<File>): Boolean {
+        val validFiles = files.filter { it.isFile && it.exists() }
+        if (validFiles.isEmpty()) return false
         return try {
-            val uris = files.map { FileProvider.getUriForFile(context, "${context.packageName}.provider", it) }
-            val clip = ClipData.newUri(context.contentResolver, "Berkas", uris.first())
-            uris.drop(1).forEach { clip.addItem(context.contentResolver, ClipData.Item(it)) }
+            val uris = validFiles.map { FileProvider.getUriForFile(context, "${context.packageName}.provider", it) }
+            val mimeTypes = LinkedHashSet<String>()
+            validFiles.forEach { f ->
+                mimeTypes.add(resolveDragMimeType(f))
+            }
+            // Pastikan selalu ada MIME fallback agar browser/GitHub & WhatsApp tidak menolak file
+            mimeTypes.add("*/*")
+            val desc = android.content.ClipDescription(
+                if (validFiles.size == 1) validFiles.first().name else "${validFiles.size} file",
+                mimeTypes.toTypedArray()
+            )
+            val clip = ClipData(desc, ClipData.Item(uris.first()))
+            uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
             val label = android.widget.TextView(context).apply {
-                text = if (files.size == 1) files.first().name else "${files.size} file"
+                text = if (validFiles.size == 1) validFiles.first().name else "${validFiles.size} file"
                 setPadding(24, 14, 24, 14)
                 textSize = 13f
                 setTextColor(android.graphics.Color.WHITE)
@@ -2677,8 +2726,16 @@ fun TabletFilesApp(
                 measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
                 layout(0, 0, measuredWidth, measuredHeight)
             }
-            hostView.startDragAndDrop(clip, View.DragShadowBuilder(label), DRAG_OUT_TOKEN, View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_GLOBAL_URI_READ)
-        } catch (_: Exception) { false }
+            hostView.startDragAndDrop(
+                clip,
+                View.DragShadowBuilder(label),
+                DRAG_OUT_TOKEN,
+                View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_GLOBAL_URI_READ
+            )
+        } catch (e: Exception) {
+            Toast.makeText(context, "Gagal menyeret file: ${e.message ?: "tidak didukung"}", Toast.LENGTH_SHORT).show()
+            false
+        }
     }
 
     fun hint(a: ShortcutAction): String = bindingLabel(keyBindings[a] ?: a.default)

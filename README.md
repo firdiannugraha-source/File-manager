@@ -34,17 +34,16 @@ Get the latest **FinManager** APK using the links below:
 
 ## Screenshots
 
-Place the 5 screenshots inside `docs/screenshots/` in your GitHub repository with the filenames below so they render automatically in this README:
-
 | Home & Quick Access | Details View & PDF Preview Pane |
 | :---: | :---: |
-|  |  |
+| [docs/screenshots/home.jpg] | [docs/screenshots/preview-pdf.jpg] |
 | **Action Menu & Utilities** | **Multi-Window Drag & Drop** |
-|  |  |
+| [docs/screenshots/%E2%80%8Baction-menu.jpg] | [docs/screenshots/%E2%80%8Bdrag-drop-split.jpg] |
 
 | Cross-App Drag & Drop (WhatsApp) |
 | :---: |
-|  |
+| [docs/screenshots/%E2%80%8Bdrag-drop-app.jpg] |
+
 
 > **File mapping:** `home.jpg` (1278), `preview-pdf.jpg` (1279), `action-menu.jpg` (1280), `drag-drop-split.jpg` (1281), `drag-drop-app.jpg` (1282).
 

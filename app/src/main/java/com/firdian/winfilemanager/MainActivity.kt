@@ -846,7 +846,16 @@ class MainActivity : ComponentActivity() {
     private val resumeTick = mutableStateOf(0)
     private val incomingDirState = mutableStateOf<String?>(null)
     private val dragInHoverState = mutableStateOf(false)
+    private val safGrantedUriState = mutableStateOf<Uri?>(null)
+    private val backgroundLockTick = mutableStateOf(0)
+    private var suppressNextAutoLock = false
     private var isSecondaryWindow = false
+
+    private val safTreeLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            result.data?.data?.let { uri -> safGrantedUriState.value = uri }
+        }
+    }
 
     // Diisi TabletFilesApp: folder tujuan untuk file yang dijatuhkan dari aplikasi lain (null = tidak ada folder terbuka).
     var dropTargetDirProvider: (() -> File?)? = null
@@ -855,6 +864,15 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // Dipakai untuk me-refresh daftar file setelah user kembali dari layar izin/Settings.
         resumeTick.value++
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (suppressNextAutoLock) {
+            suppressNextAutoLock = false
+        } else {
+            backgroundLockTick.value++
+        }
     }
 
     // Handler shortcut keyboard yang dipasang oleh TabletFilesApp.
@@ -910,6 +928,8 @@ class MainActivity : ComponentActivity() {
             val resumeCount by resumeTick
             val incomingDir by incomingDirState
             val dragIn by dragInHoverState
+            val safGranted by safGrantedUriState
+            val bgLockCount by backgroundLockTick
             WinFileManagerTheme(darkTheme = isDarkMode) {
                 TabletFilesApp(
                     isDarkMode = isDarkMode,
@@ -922,6 +942,18 @@ class MainActivity : ComponentActivity() {
                     incomingDir = incomingDir,
                     isSecondaryWindow = isSecondaryWindow,
                     dragInHover = dragIn,
+                    safGrantedUri = safGranted,
+                    backgroundLockTick = bgLockCount,
+                    onSafGrantHandled = { safGrantedUriState.value = null },
+                    onRequestSafTree = { intent ->
+                        suppressNextAutoLock = true
+                        try {
+                            safTreeLauncher.launch(intent)
+                        } catch (_: Exception) {
+                            suppressNextAutoLock = false
+                            Toast.makeText(this@MainActivity, "Tidak dapat membuka pemilih folder SAF", Toast.LENGTH_SHORT).show()
+                        }
+                    },
                     onIncomingDirHandled = { incomingDirState.value = null },
                     onIncomingUriHandled = { incomingUriState.value = null }
                 )
@@ -1002,6 +1034,10 @@ fun TabletFilesApp(
     incomingDir: String? = null,
     isSecondaryWindow: Boolean = false,
     dragInHover: Boolean = false,
+    safGrantedUri: Uri? = null,
+    backgroundLockTick: Int = 0,
+    onSafGrantHandled: () -> Unit = {},
+    onRequestSafTree: (Intent) -> Unit = {},
     onIncomingDirHandled: () -> Unit = {},
     onIncomingUriHandled: () -> Unit = {}
 ) {
@@ -1017,6 +1053,84 @@ fun TabletFilesApp(
     val availableDrives = remember { getAvailableDrives(context, rootDir) }
     val rootFocusRequester = remember { FocusRequester() }
     val searchFocusRequester = remember { FocusRequester() }
+
+    // ================= State Brankas (Vault), Kunci Aplikasi & SAF =================
+    val shizukuInstalled = remember { isShizukuInstalled(context) }
+    val biometricAvailable = remember { BiometricAuthHelper.canAuthenticate(context) }
+    var pinConfigured by remember { mutableStateOf(VaultCrypto.isPinConfigured(context)) }
+    var appLockEnabled by remember { mutableStateOf(VaultCrypto.isAppLockEnabled(context)) }
+    var biometricEnabled by remember { mutableStateOf(VaultCrypto.isBiometricEnabled(context)) }
+    var autoLockBg by remember { mutableStateOf(VaultCrypto.isAutoLockOnBackground(context)) }
+    var isAppLocked by remember { mutableStateOf(VaultCrypto.isAppLockEnabled(context)) }
+    var vaultMasterKey by remember { mutableStateOf<ByteArray?>(null) }
+    var vaultEntries by remember { mutableStateOf<List<VaultEntry>>(emptyList()) }
+    var isLoadingVault by remember { mutableStateOf(false) }
+    var vaultRefreshTick by remember { mutableStateOf(0) }
+    var showVaultDialog by remember { mutableStateOf(false) }
+    var showVaultUnlockOverlay by remember { mutableStateOf(false) }
+    var showSetupPinDialog by remember { mutableStateOf(false) }
+    var pendingVaultFiles by remember { mutableStateOf<List<File>>(emptyList()) }
+    var pendingOpenVault by remember { mutableStateOf(false) }
+
+    var safGrants by remember { mutableStateOf(loadSafGrants(context)) }
+    var activeSafGrant by remember { mutableStateOf<SafGrant?>(null) }
+    var safPathStack by remember { mutableStateOf<List<Pair<String, Uri>>>(emptyList()) }
+    var safItems by remember { mutableStateOf<List<SafItem>>(emptyList()) }
+    var isLoadingSaf by remember { mutableStateOf(false) }
+    var safReloadTick by remember { mutableStateOf(0) }
+    var showSafBrowserDialog by remember { mutableStateOf(false) }
+    var showSafPackageDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(backgroundLockTick) {
+        if (backgroundLockTick > 0 && autoLockBg) {
+            if (vaultMasterKey != null || showVaultDialog) {
+                vaultMasterKey = null
+                vaultEntries = emptyList()
+                showVaultDialog = false
+                VaultCrypto.wipeVaultTempCache(context)
+            }
+            if (appLockEnabled && pinConfigured) {
+                isAppLocked = true
+            }
+        }
+    }
+
+    LaunchedEffect(safGrantedUri) {
+        val u = safGrantedUri ?: return@LaunchedEffect
+        val grant = persistSafGrant(context, u)
+        safGrants = loadSafGrants(context)
+        activeSafGrant = grant
+        safPathStack = listOf(grant.label to grant.uri)
+        showSafBrowserDialog = true
+        Toast.makeText(context, "Akses SAF diberikan: ${grant.label}", Toast.LENGTH_SHORT).show()
+        onSafGrantHandled()
+    }
+
+    LaunchedEffect(showSafBrowserDialog, activeSafGrant, safPathStack, safReloadTick) {
+        if (showSafBrowserDialog && safPathStack.isNotEmpty()) {
+            val cur = safPathStack.last()
+            isLoadingSaf = true
+            try {
+                safItems = listSafChildren(context, cur.second, safPathStack.size == 1)
+            } finally {
+                isLoadingSaf = false
+            }
+        } else {
+            safItems = emptyList()
+        }
+    }
+
+    LaunchedEffect(showVaultDialog, vaultMasterKey, vaultRefreshTick) {
+        val mk = vaultMasterKey
+        if (showVaultDialog && mk != null) {
+            isLoadingVault = true
+            try {
+                vaultEntries = VaultCrypto.listVaultEntries(context, mk)
+            } finally {
+                isLoadingVault = false
+            }
+        }
+    }
 
     val initialSession = remember {
         if (isSecondaryWindow) {
@@ -2002,10 +2116,117 @@ fun TabletFilesApp(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
+            SidebarRow(
+                if (vaultMasterKey != null) "Brankas (Terbuka)" else "Brankas (Vault)",
+                if (vaultMasterKey != null) Icons.Rounded.LockOpen else Icons.Rounded.EnhancedEncryption,
+                Color(0xFF00897B),
+                false,
+                false,
+                false,
+                cardBg
+            ) {
+                when {
+                    !pinConfigured -> { pendingVaultFiles = emptyList(); pendingOpenVault = true; showSetupPinDialog = true }
+                    vaultMasterKey == null -> { pendingVaultFiles = emptyList(); pendingOpenVault = true; showVaultUnlockOverlay = true }
+                    else -> showVaultDialog = true
+                }
+                onItemSelected()
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                SidebarRow(
+                    if (safGrants.isNotEmpty()) "Android/data (${safGrants.size})" else "Android/data (SAF)",
+                    Icons.Rounded.AdminPanelSettings,
+                    Color(0xFFF57C00),
+                    false,
+                    false,
+                    false,
+                    cardBg
+                ) {
+                    safGrants = loadSafGrants(context)
+                    if (activeSafGrant == null) {
+                        activeSafGrant = safGrants.firstOrNull()
+                        activeSafGrant?.let { safPathStack = listOf(it.label to it.uri) }
+                    }
+                    showSafBrowserDialog = true
+                    onItemSelected()
+                }
+            }
             SidebarRow(if (trashEntries.isNotEmpty()) "Recycle Bin (${trashEntries.size})" else "Recycle Bin", Icons.Rounded.DeleteOutline, Color(0xFFE53935), activeTab.isRecycleBin, false, false, cardBg) { navigateTo(false, recycleBinDir, true); onItemSelected() }
 
             Spacer(modifier = Modifier.weight(1f))
             Text("firdian nugraha", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f), modifier = Modifier.padding(start = 10.dp, top = 16.dp))
+        }
+    }
+
+    // ================= Helper Brankas Terenkripsi (Vault) =================
+    fun lockFilesIntoVault(targets: List<File>, masterKey: ByteArray) {
+        val filesOnly = targets.filter { it.isFile && it.exists() }
+        if (filesOnly.isEmpty()) return
+        activeJob = scope.launch {
+            val self = coroutineContext[Job]
+            var encrypted = 0
+            try {
+                filesOnly.forEachIndexed { idx, file ->
+                    ensureActive()
+                    busyMessage = "Mengenkripsi ${file.name} (${idx + 1}/${filesOnly.size})..."
+                    busyProgress = 0f
+                    val ok = VaultCrypto.encryptFileToVault(context, file, masterKey, deleteOriginal = true) { p, n ->
+                        scope.launch(Dispatchers.Main) {
+                            busyProgress = p
+                            busyMessage = "Mengenkripsi: $n (${idx + 1}/${filesOnly.size})"
+                        }
+                    }
+                    if (ok) encrypted++
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    if (activeJob === self || activeJob == null) { busyMessage = null; busyProgress = null; activeJob = null }
+                    Toast.makeText(
+                        context,
+                        if (encrypted > 0) "$encrypted file dikunci ke Brankas (AES-256-GCM)" else "Gagal mengenkripsi file ke Brankas",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    if (encrypted > 0) { selectedFiles = emptySet(); vaultRefreshTick++; refreshTrigger++ }
+                }
+            }
+        }
+    }
+
+    fun requestLockFilesIntoVault(targets: List<File>) {
+        val filesOnly = targets.filter { it.isFile && it.exists() }
+        if (filesOnly.isEmpty()) {
+            Toast.makeText(context, "Pilih file untuk dikunci ke Brankas (folder belum didukung)", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val mk = vaultMasterKey
+        when {
+            !pinConfigured -> {
+                pendingVaultFiles = filesOnly
+                pendingOpenVault = false
+                showSetupPinDialog = true
+            }
+            mk == null -> {
+                pendingVaultFiles = filesOnly
+                pendingOpenVault = false
+                showVaultUnlockOverlay = true
+            }
+            else -> lockFilesIntoVault(filesOnly, mk)
+        }
+    }
+
+    fun requestOpenVault() {
+        when {
+            !pinConfigured -> {
+                pendingVaultFiles = emptyList()
+                pendingOpenVault = true
+                showSetupPinDialog = true
+            }
+            vaultMasterKey == null -> {
+                pendingVaultFiles = emptyList()
+                pendingOpenVault = true
+                showVaultUnlockOverlay = true
+            }
+            else -> showVaultDialog = true
         }
     }
 
@@ -2303,6 +2524,23 @@ fun TabletFilesApp(
         PaletteCmd("Ratakan folder (flatten)", "", inFolderNow && selNow.size == 1 && selNow.first().isDirectory) { flattenTarget = selNow.first() },
         PaletteCmd("Ekstrak pintar (smart)", hint(ShortcutAction.SMART_EXTRACT), selNow.size == 1 && isArchiveFile(selNow.first())) { extractSmart(selNow.first()) },
         PaletteCmd("Kompres ke 7z", "", inFolderNow && selNow.isNotEmpty()) { compressSevenZip(selNow) },
+        PaletteCmd("Kompres dengan enkripsi / split...", "", inFolderNow && selNow.isNotEmpty()) {
+            compressTargetFiles = selNow
+            compressZipName = if (selNow.size == 1) selNow.first().nameWithoutExtension else "archive"
+            showCompressDialog = true
+        },
+        PaletteCmd("Kunci ke Brankas (AES-256)", "", inFolderNow && selNow.any { it.isFile }) {
+            requestLockFilesIntoVault(selNow.filter { it.isFile })
+        },
+        PaletteCmd("Buka Brankas Terenkripsi", "") { requestOpenVault() },
+        PaletteCmd("Akses Android/data & obb (SAF)", "") {
+            safGrants = loadSafGrants(context)
+            if (activeSafGrant == null) {
+                activeSafGrant = safGrants.firstOrNull()
+                activeSafGrant?.let { safPathStack = listOf(it.label to it.uri) }
+            }
+            showSafBrowserDialog = true
+        },
         PaletteCmd("Tampilkan item bertag", "", inFolderNow) { searchQuery = "tag:"; showSearchBarCompact = true },
         PaletteCmd("Tag: beri tag pada item terpilih", "", selNow.isNotEmpty()) { tagTargets = selNow },
         PaletteCmd("Tab: duplikat tab ini", "") { duplicateActiveTab() },
@@ -2350,6 +2588,8 @@ fun TabletFilesApp(
         list.add("Folder baru dari item terpilih" to { folderFromSelectionTargets = targets; folderFromSelectionName = "Folder baru" })
         if (isArchiveFile(f)) list.add("Ekstrak pintar" to { extractSmart(f) })
         list.add("Kompres ke 7z" to { compressSevenZip(targets) })
+        val vaultFiles = targets.filter { it.isFile }
+        if (vaultFiles.isNotEmpty()) list.add("Kunci ke Brankas (AES-256)" to { requestLockFilesIntoVault(vaultFiles) })
         if (isImageFile(f)) {
             list.add("Jadikan wallpaper" to { setAsWallpaper(f, false) })
             list.add("Jadikan layar kunci" to { setAsWallpaper(f, true) })
@@ -3000,6 +3240,29 @@ fun TabletFilesApp(
                                         }
                                     }
                                 } else {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && isRestrictedAndroidPath(activeTab.dir)) {
+                                        val info = restrictedTargetInfo(activeTab.dir)
+                                        RestrictedFolderBanner(
+                                            targetBucket = info?.first ?: "data",
+                                            targetPackage = info?.second,
+                                            grantCount = safGrants.size,
+                                            shizukuInstalled = shizukuInstalled,
+                                            onRequestSaf = {
+                                                onRequestSafTree(buildSafTreeIntent(info?.first ?: "data", info?.second))
+                                            },
+                                            onRequestByPackage = {
+                                                showSafPackageDialog = true
+                                            },
+                                            onOpenSafBrowser = {
+                                                safGrants = loadSafGrants(context)
+                                                if (activeSafGrant == null) {
+                                                    activeSafGrant = safGrants.firstOrNull()
+                                                    activeSafGrant?.let { safPathStack = listOf(it.label to it.uri) }
+                                                }
+                                                showSafBrowserDialog = true
+                                            }
+                                        )
+                                    }
                                     if (isSearchingDeep || isLoadingAllPhotos) LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
                                     when {
                                         viewMode.isGrid -> {
@@ -3509,7 +3772,18 @@ fun TabletFilesApp(
             title = { Column { Text(archive.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(when { isLoadingArchive -> "Membaca isi arsip..."; archiveNeedsPassword -> "Memerlukan password"; else -> "${archiveEntries.size} item ditemukan" }, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)) } },
             text = {
                 if (isLoadingArchive) Box(modifier = Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                else if (archiveEntries.isEmpty()) Column(modifier = Modifier.fillMaxWidth().height(110.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) { Text(if (archiveNeedsPassword) "Arsip terkunci password atau password salah." else "Arsip kosong atau format RAR5 belum didukung.", fontSize = 12.sp); if (archiveNeedsPassword) { Spacer(modifier = Modifier.height(6.dp)); TextButton(onClick = { showPasswordDialog = true }) { Text("Masukkan Password") } } }
+                else if (archiveEntries.isEmpty()) Column(modifier = Modifier.fillMaxWidth().height(124.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    val isRar5 = remember(archive) { isRar5Archive(archive) }
+                    Text(
+                        when {
+                            archiveNeedsPassword -> "Arsip terkunci password atau password salah."
+                            isRar5 -> "Format RAR5 terdeteksi. Ekstraktor internal hanya mendukung RAR4; gunakan tombol \"Open with...\" untuk membuka dengan aplikasi lain (mis. RAR / ZArchiver)."
+                            else -> "Arsip kosong atau format tidak didukung."
+                        },
+                        fontSize = 12.sp
+                    )
+                    if (archiveNeedsPassword) { Spacer(modifier = Modifier.height(6.dp)); TextButton(onClick = { showPasswordDialog = true }) { Text("Masukkan Password") } }
+                }
                 else LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     items(archiveEntries) { entry ->
                         val shortName = entry.name.trimEnd('/').substringAfterLast('/')
@@ -3550,6 +3824,45 @@ fun TabletFilesApp(
             confirmDelete = confirmDelete, onConfirmDeleteChange = { confirmDelete = it; prefs.edit().putBoolean(KEY_CONFIRM_DELETE, it).apply() },
             dragInEnabled = dragInEnabled, onDragInChange = { dragInEnabled = it; prefs.edit().putBoolean(KEY_DRAG_IN, it).apply() },
             dynamicShortcuts = dynamicShortcutsEnabled, onDynamicShortcutsChange = { dynamicShortcutsEnabled = it; prefs.edit().putBoolean(KEY_DYNAMIC_SHORTCUTS, it).apply() },
+            pinConfigured = pinConfigured,
+            appLockEnabled = appLockEnabled,
+            onAppLockChange = { enabled ->
+                if (enabled && !pinConfigured) {
+                    Toast.makeText(context, "Buat PIN terlebih dahulu untuk mengaktifkan Kunci Aplikasi", Toast.LENGTH_SHORT).show()
+                    showSetupPinDialog = true
+                } else {
+                    appLockEnabled = enabled
+                    VaultCrypto.setAppLockEnabled(context, enabled)
+                }
+            },
+            biometricAvailable = biometricAvailable,
+            biometricEnabled = biometricEnabled,
+            onBiometricChange = { enabled ->
+                if (!enabled) {
+                    VaultCrypto.disableBiometricUnlock(context)
+                    biometricEnabled = false
+                } else if (!pinConfigured) {
+                    Toast.makeText(context, "Buat PIN terlebih dahulu", Toast.LENGTH_SHORT).show()
+                    showSetupPinDialog = true
+                } else {
+                    val mk = vaultMasterKey
+                    if (mk != null) {
+                        val ok = VaultCrypto.enableBiometricUnlock(context, mk)
+                        biometricEnabled = ok
+                        Toast.makeText(context, if (ok) "Biometrik diaktifkan" else "Gagal mengaktifkan biometrik", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "Buka Brankas dengan PIN terlebih dahulu untuk mengaktifkan biometrik", Toast.LENGTH_SHORT).show()
+                        pendingOpenVault = true
+                        showVaultUnlockOverlay = true
+                    }
+                }
+            },
+            autoLockBg = autoLockBg,
+            onAutoLockBgChange = { autoLockBg = it; VaultCrypto.setAutoLockOnBackground(context, it) },
+            onSetupOrChangePin = { showSetupPinDialog = true },
+            onOpenVault = { showSettings = false; requestOpenVault() },
+            onOpenSafBrowser = { showSettings = false; safGrants = loadSafGrants(context); if (activeSafGrant == null) { activeSafGrant = safGrants.firstOrNull(); activeSafGrant?.let { safPathStack = listOf(it.label to it.uri) } }; showSafBrowserDialog = true },
+            shizukuInstalled = shizukuInstalled,
             bindings = keyBindings,
             onRebind = { captureError = null; capturingAction = it },
             onResetBinding = { a -> keyBindings = keyBindings + (a to a.default); saveKeyBindings(context, keyBindings) },
@@ -3693,16 +4006,47 @@ fun TabletFilesApp(
     if (showEmptyBinDialog) AlertDialog(onDismissRequest = { showEmptyBinDialog = false }, title = { Text("Kosongkan Recycle Bin?") }, text = { Text("Semua ${trashEntries.size} item di dalam Recycle Bin akan dihapus permanen.") }, confirmButton = { TextButton(onClick = { showEmptyBinDialog = false; emptyRecycleBin() }) { Text("Kosongkan", color = Color(0xFFE53935)) } }, dismissButton = { TextButton(onClick = { showEmptyBinDialog = false }) { Text("Batal") } })
 
     if (showCompressDialog) {
-        AlertDialog(
-            onDismissRequest = { showCompressDialog = false }, title = { Text("Compress to ZIP") },
-            text = { OutlinedTextField(value = compressZipName, onValueChange = { compressZipName = it }, placeholder = { Text("Nama file arsip") }, singleLine = true) },
-            confirmButton = {
-                TextButton(onClick = {
-                    val raw = compressZipName.trim().ifEmpty { "archive" }; val stem = if (raw.lowercase().endsWith(".zip")) raw.dropLast(4) else raw; val targets = compressTargetFiles; showCompressDialog = false; val outZip = uniqueFile(activeTab.dir, stem, ".zip"); val finalName = outZip.name
-                    activeJob = scope.launch { val self = coroutineContext[Job]; if (!isValidFileName(stem)) { Toast.makeText(context, "Nama arsip tidak valid", Toast.LENGTH_SHORT).show(); activeJob = null; return@launch }; busyMessage = "Mengompres ke $finalName..."; busyProgress = 0f; val ok = try { compressToZip(targets, outZip) { p, n -> scope.launch(Dispatchers.Main) { busyProgress = p; busyMessage = "Mengompres: $n" } } } finally { if (activeJob === self || activeJob == null) { busyMessage = null; busyProgress = null; activeJob = null } }; Toast.makeText(context, if (ok) "Berhasil dibuat: $finalName" else "Gagal mengompres file", Toast.LENGTH_SHORT).show(); if (ok) { selectedFiles = emptySet(); refreshTrigger++ } }
-                }) { Text("Create ZIP") }
-            },
-            dismissButton = { TextButton(onClick = { showCompressDialog = false }) { Text("Cancel") } }
+        CompressArchiveDialog(
+            initialName = compressZipName,
+            targetCount = compressTargetFiles.size,
+            onDismiss = { showCompressDialog = false },
+            onConfirm = { stem, format, options ->
+                val targets = compressTargetFiles
+                showCompressDialog = false
+                val outFile = uniqueFile(activeTab.dir, stem, format.ext)
+                val finalName = outFile.name
+                activeJob = scope.launch {
+                    val self = coroutineContext[Job]
+                    busyMessage = "Mengompres ke $finalName..."
+                    busyProgress = 0f
+                    val ok = try {
+                        if (format == CompressFormat.SEVEN_Z) {
+                            compressToSevenZip(targets, outFile) { p, n ->
+                                scope.launch(Dispatchers.Main) { busyProgress = p; busyMessage = "Mengompres: $n" }
+                            }
+                        } else {
+                            compressToZipAdvanced(targets, outFile, options) { p, n ->
+                                scope.launch(Dispatchers.Main) { busyProgress = p; busyMessage = "Mengompres: $n" }
+                            }
+                        }
+                    } finally {
+                        if (activeJob === self || activeJob == null) { busyMessage = null; busyProgress = null; activeJob = null }
+                    }
+                    val suffix = when {
+                        !ok -> ""
+                        format == CompressFormat.ZIP && !options.password.isNullOrEmpty() && options.splitSizeBytes > 0L -> " (AES-256 & Split)"
+                        format == CompressFormat.ZIP && !options.password.isNullOrEmpty() -> " (AES-256)"
+                        format == CompressFormat.ZIP && options.splitSizeBytes > 0L -> " (Split ${listSplitParts(outFile).size} bagian)"
+                        else -> ""
+                    }
+                    Toast.makeText(
+                        context,
+                        if (ok) "Berhasil dibuat: $finalName$suffix" else "Gagal mengompres file",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    if (ok) { selectedFiles = emptySet(); refreshTrigger++ }
+                }
+            }
         )
     }
 
@@ -3753,6 +4097,270 @@ fun TabletFilesApp(
             onDismissRequest = { fileToRename = null }, title = { Text("Rename") }, text = { OutlinedTextField(value = renameText, onValueChange = { renameText = it }, singleLine = true) },
             confirmButton = { TextButton(onClick = { val t = renameText.trim(); if (t.isNotEmpty() && t != target.name) { val nf = File(target.parentFile, t); if (!isValidFileName(t)) { Toast.makeText(context, "Nama tidak valid", Toast.LENGTH_SHORT).show() } else if (nf.exists() && !t.equals(target.name, ignoreCase = true)) { Toast.makeText(context, "Nama \"$t\" sudah dipakai", Toast.LENGTH_SHORT).show() } else if (target.renameTo(nf)) { undoStack = (undoStack + UndoAction.Rename(target, nf)).takeLast(15); redoStack = emptyList(); fileTags[target.absolutePath]?.let { tg -> fileTags[nf.absolutePath] = tg; fileTags.remove(target.absolutePath); saveFileTags(context, fileTags); tagVersion++ }; selectedFiles = setOf(nf); refreshTrigger++ } else { Toast.makeText(context, "Gagal mengganti nama", Toast.LENGTH_SHORT).show() } }; fileToRename = null }) { Text("Save") } },
             dismissButton = { TextButton(onClick = { fileToRename = null }) { Text("Cancel") } }
+        )
+    }
+
+    if (showSetupPinDialog) {
+        val isChange = pinConfigured
+        SetupPinDialog(
+            isChangeMode = isChange,
+            onDismiss = { showSetupPinDialog = false; pendingVaultFiles = emptyList() },
+            onSetup = { newPin ->
+                val mk = VaultCrypto.setupPin(context, newPin)
+                pinConfigured = true
+                vaultMasterKey = mk
+                Toast.makeText(context, "PIN berhasil dibuat", Toast.LENGTH_SHORT).show()
+                if (pendingVaultFiles.isNotEmpty()) {
+                    val queue = pendingVaultFiles
+                    pendingVaultFiles = emptyList()
+                    lockFilesIntoVault(queue, mk)
+                } else if (pendingOpenVault) {
+                    pendingOpenVault = false
+                    showVaultDialog = true
+                }
+            },
+            onChange = { oldPin, newPin ->
+                val ok = VaultCrypto.changePin(context, oldPin, newPin)
+                Toast.makeText(context, if (ok) "PIN berhasil diperbarui" else "PIN saat ini salah", Toast.LENGTH_SHORT).show()
+                ok
+            }
+        )
+    }
+
+    if (showVaultDialog && vaultMasterKey != null) {
+        val mk = vaultMasterKey!!
+        VaultScreenDialog(
+            entries = vaultEntries,
+            isLoading = isLoadingVault,
+            onLockNow = {
+                vaultMasterKey = null
+                vaultEntries = emptyList()
+                showVaultDialog = false
+                VaultCrypto.wipeVaultTempCache(context)
+                Toast.makeText(context, "Brankas dikunci", Toast.LENGTH_SHORT).show()
+            },
+            onChangePin = { showSetupPinDialog = true },
+            onPreviewEntry = { entry ->
+                activeJob = scope.launch {
+                    val self = coroutineContext[Job]
+                    busyMessage = "Mendekripsi ${entry.originalName}..."; busyProgress = 0f
+                    val tmpDir = VaultCrypto.getVaultTempDir(context)
+                    val safeName = sanitizeDroppedName(entry.originalName)
+                    val out = File(tmpDir, safeName)
+                    val ok = try {
+                        VaultCrypto.decryptVaultEntry(entry, out, mk, deleteFromVault = false) { p, n ->
+                            scope.launch(Dispatchers.Main) { busyProgress = p; busyMessage = "Membuka: $n" }
+                        }
+                    } finally {
+                        if (activeJob === self || activeJob == null) { busyMessage = null; busyProgress = null; activeJob = null }
+                    }
+                    if (ok) openFile(context, out)
+                    else Toast.makeText(context, "Gagal mendekripsi file", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onRestoreEntry = { entry ->
+                val destDir = if (!activeTab.isHome && !activeTab.isRecycleBin) activeTab.dir else File(rootDir, "Download").apply { mkdirs() }
+                val safeName = sanitizeDroppedName(entry.originalName)
+                val dot = safeName.lastIndexOf('.')
+                val out = uniqueFile(
+                    destDir,
+                    if (dot > 0) safeName.substring(0, dot) else safeName,
+                    if (dot > 0) safeName.substring(dot) else ""
+                )
+                activeJob = scope.launch {
+                    val self = coroutineContext[Job]
+                    busyMessage = "Memulihkan ${entry.originalName}..."; busyProgress = 0f
+                    val ok = try {
+                        VaultCrypto.decryptVaultEntry(entry, out, mk, deleteFromVault = true) { p, n ->
+                            scope.launch(Dispatchers.Main) { busyProgress = p; busyMessage = "Memulihkan: $n" }
+                        }
+                    } finally {
+                        if (activeJob === self || activeJob == null) { busyMessage = null; busyProgress = null; activeJob = null }
+                    }
+                    Toast.makeText(context, if (ok) "Dipulihkan ke ${destDir.name}/${out.name}" else "Gagal memulihkan file", Toast.LENGTH_SHORT).show()
+                    if (ok) { vaultRefreshTick++; refreshTrigger++ }
+                }
+            },
+            onDeleteEntry = { entry ->
+                val ok = VaultCrypto.deleteVaultEntry(entry)
+                Toast.makeText(context, if (ok) "Dihapus permanen dari Brankas" else "Gagal menghapus", Toast.LENGTH_SHORT).show()
+                if (ok) vaultRefreshTick++
+            },
+            onDismiss = {
+                showVaultDialog = false
+                VaultCrypto.wipeVaultTempCache(context)
+            }
+        )
+    }
+
+    if (showSafPackageDialog) {
+        val info = restrictedTargetInfo(activeTab.dir)
+        SafPackagePromptDialog(
+            defaultBucket = info?.first ?: "data",
+            initialPackage = info?.second,
+            onDismiss = { showSafPackageDialog = false },
+            onLaunch = { bucket, pkg ->
+                onRequestSafTree(buildSafTreeIntent(bucket, pkg))
+            }
+        )
+    }
+
+    if (showSafBrowserDialog) {
+        val localDest = if (!activeTab.isHome && !activeTab.isRecycleBin && !isRestrictedAndroidPath(activeTab.dir)) activeTab.dir else File(rootDir, "Download").apply { mkdirs() }
+        SafBrowserDialog(
+            grants = safGrants,
+            activeGrant = activeSafGrant,
+            currentItems = safItems,
+            pathStack = safPathStack,
+            isLoading = isLoadingSaf,
+            localDestLabel = localDest.name.ifEmpty { "Penyimpanan" },
+            onSelectGrant = { g ->
+                activeSafGrant = g
+                safPathStack = listOf(g.label to g.uri)
+            },
+            onRevokeGrant = { g ->
+                revokeSafGrant(context, g)
+                safGrants = loadSafGrants(context)
+                if (activeSafGrant?.uriString == g.uriString) {
+                    val next = safGrants.firstOrNull()
+                    activeSafGrant = next
+                    safPathStack = if (next != null) listOf(next.label to next.uri) else emptyList()
+                }
+            },
+            onAddGrant = {
+                val info = restrictedTargetInfo(activeTab.dir)
+                onRequestSafTree(buildSafTreeIntent(info?.first ?: "data", info?.second))
+            },
+            onAddPackageGrant = { showSafPackageDialog = true },
+            onNavigateUp = {
+                if (safPathStack.size > 1) safPathStack = safPathStack.dropLast(1)
+            },
+            onOpenItem = { item ->
+                if (item.isDirectory) {
+                    safPathStack = safPathStack + (item.name to item.uri)
+                } else {
+                    openSafItemExternally(context, item)
+                }
+            },
+            onCopyToLocal = { item ->
+                activeJob = scope.launch {
+                    val self = coroutineContext[Job]
+                    busyMessage = "Menyalin ${item.name}..."; busyProgress = null
+                    val saved = try {
+                        copySafFileToLocal(context, item, localDest)
+                    } finally {
+                        if (activeJob === self || activeJob == null) { busyMessage = null; busyProgress = null; activeJob = null }
+                    }
+                    Toast.makeText(context, if (saved != null) "Disalin ke ${localDest.name}/${saved.name}" else "Gagal menyalin dari SAF", Toast.LENGTH_SHORT).show()
+                    if (saved != null) refreshTrigger++
+                }
+            },
+            onCreateFolder = { folderName ->
+                val cur = safPathStack.lastOrNull() ?: return@SafBrowserDialog
+                val isRoot = safPathStack.size == 1
+                scope.launch {
+                    val ok = createSafSubfolder(context, cur.second, isRoot, folderName)
+                    Toast.makeText(context, if (ok) "Folder \"$folderName\" dibuat" else "Gagal membuat folder SAF", Toast.LENGTH_SHORT).show()
+                    if (ok) safReloadTick++
+                }
+            },
+            onDeleteItem = { item ->
+                scope.launch {
+                    val ok = deleteSafDocument(context, item.uri)
+                    Toast.makeText(context, if (ok) "\"${item.name}\" dihapus" else "Gagal menghapus item SAF", Toast.LENGTH_SHORT).show()
+                    if (ok) safReloadTick++
+                }
+            },
+            onDismiss = { showSafBrowserDialog = false }
+        )
+    }
+
+    // Overlay kunci Brankas atau Kunci Aplikasi
+    if (isAppLocked && pinConfigured) {
+        val showBio = biometricAvailable && biometricEnabled && activity != null
+        PinLockOverlay(
+            title = "FinManager Terkunci",
+            subtitle = "Masukkan PIN atau gunakan biometrik untuk melanjutkan",
+            showBiometricButton = showBio,
+            dismissible = false,
+            onRequestBiometric = if (showBio) {
+                {
+                    BiometricAuthHelper.promptBiometric(
+                        activity = activity!!,
+                        title = "Buka FinManager",
+                        subtitle = "Verifikasi identitas untuk membuka aplikasi",
+                        onSuccess = {
+                            isAppLocked = false
+                            val bioMk = VaultCrypto.unlockMasterKeyWithBiometric(context)
+                            if (bioMk != null) vaultMasterKey = bioMk
+                        },
+                        onError = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
+                    )
+                }
+            } else null,
+            onVerifyPin = { pin ->
+                val mk = VaultCrypto.verifyPinAndUnlock(context, pin)
+                if (mk != null) {
+                    isAppLocked = false
+                    vaultMasterKey = mk
+                    true
+                } else false
+            }
+        )
+    } else if (showVaultUnlockOverlay && pinConfigured) {
+        val showBio = biometricAvailable && biometricEnabled && activity != null
+        PinLockOverlay(
+            title = "Buka Brankas Terenkripsi",
+            subtitle = if (pendingVaultFiles.isNotEmpty()) "Masukkan PIN untuk mengunci ${pendingVaultFiles.size} file ke Brankas" else "Masukkan PIN atau biometrik untuk mengakses Brankas",
+            showBiometricButton = showBio,
+            dismissible = true,
+            onDismiss = {
+                showVaultUnlockOverlay = false
+                pendingVaultFiles = emptyList()
+                pendingOpenVault = false
+            },
+            onRequestBiometric = if (showBio) {
+                {
+                    BiometricAuthHelper.promptBiometric(
+                        activity = activity!!,
+                        title = "Buka Brankas FinManager",
+                        subtitle = "Verifikasi identitas untuk mendekripsi Brankas",
+                        onSuccess = {
+                            val bioMk = VaultCrypto.unlockMasterKeyWithBiometric(context)
+                            if (bioMk != null) {
+                                vaultMasterKey = bioMk
+                                showVaultUnlockOverlay = false
+                                if (pendingVaultFiles.isNotEmpty()) {
+                                    val q = pendingVaultFiles; pendingVaultFiles = emptyList()
+                                    lockFilesIntoVault(q, bioMk)
+                                } else if (pendingOpenVault) {
+                                    pendingOpenVault = false
+                                    showVaultDialog = true
+                                }
+                            } else {
+                                biometricEnabled = false
+                                Toast.makeText(context, "Biometrik perlu diaktifkan ulang; gunakan PIN", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onError = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
+                    )
+                }
+            } else null,
+            onVerifyPin = { pin ->
+                val mk = VaultCrypto.verifyPinAndUnlock(context, pin)
+                if (mk != null) {
+                    vaultMasterKey = mk
+                    showVaultUnlockOverlay = false
+                    if (pendingVaultFiles.isNotEmpty()) {
+                        val q = pendingVaultFiles; pendingVaultFiles = emptyList()
+                        lockFilesIntoVault(q, mk)
+                    } else if (pendingOpenVault) {
+                        pendingOpenVault = false
+                        showVaultDialog = true
+                    }
+                    true
+                } else false
+            }
         )
     }
 }
@@ -5157,6 +5765,15 @@ fun SettingsDialog(
     confirmDelete: Boolean, onConfirmDeleteChange: (Boolean) -> Unit,
     dragInEnabled: Boolean, onDragInChange: (Boolean) -> Unit,
     dynamicShortcuts: Boolean, onDynamicShortcutsChange: (Boolean) -> Unit,
+    pinConfigured: Boolean,
+    appLockEnabled: Boolean, onAppLockChange: (Boolean) -> Unit,
+    biometricAvailable: Boolean,
+    biometricEnabled: Boolean, onBiometricChange: (Boolean) -> Unit,
+    autoLockBg: Boolean, onAutoLockBgChange: (Boolean) -> Unit,
+    onSetupOrChangePin: () -> Unit,
+    onOpenVault: () -> Unit,
+    onOpenSafBrowser: () -> Unit,
+    shizukuInstalled: Boolean,
     bindings: Map<ShortcutAction, KeyBinding>,
     onRebind: (ShortcutAction) -> Unit, onResetBinding: (ShortcutAction) -> Unit, onResetAllBindings: () -> Unit,
     onOpenNewWindow: () -> Unit, onPinFolderShortcut: () -> Unit,
@@ -5185,6 +5802,46 @@ fun SettingsDialog(
 
                         SettingsSectionTitle("Perilaku")
                         SettingsSwitchRow("Konfirmasi sebelum hapus", "Jika dimatikan, item langsung masuk Recycle Bin tanpa dialog", confirmDelete, onConfirmDeleteChange)
+
+                        SettingsSectionTitle("Keamanan, Brankas & Akses Sistem")
+                        SettingsSwitchRow(
+                            "Kunci aplikasi saat dibuka",
+                            if (pinConfigured) "Minta PIN atau biometrik untuk membuka FinManager" else "Buat PIN terlebih dahulu untuk mengaktifkan",
+                            appLockEnabled,
+                            onAppLockChange
+                        )
+                        if (biometricAvailable) {
+                            SettingsSwitchRow(
+                                "Buka kunci dengan Biometrik",
+                                "Gunakan sidik jari / wajah (PIN tetap jadi cadangan utama)",
+                                biometricEnabled,
+                                onBiometricChange
+                            )
+                        }
+                        SettingsSwitchRow(
+                            "Kunci otomatis di latar belakang",
+                            "Otomatis kunci ulang Brankas & aplikasi saat berpindah ke aplikasi lain",
+                            autoLockBg,
+                            onAutoLockBgChange
+                        )
+                        Row(modifier = Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = onSetupOrChangePin) {
+                                Text(if (pinConfigured) "Ubah PIN" else "Buat PIN", fontSize = 12.sp)
+                            }
+                            OutlinedButton(onClick = onOpenVault) {
+                                Text("Buka Brankas", fontSize = 12.sp)
+                            }
+                            OutlinedButton(onClick = onOpenSafBrowser) {
+                                Text("Browser Android/data (SAF)", fontSize = 12.sp)
+                            }
+                        }
+                        Text(
+                            if (shizukuInstalled) "Shizuku terdeteksi (integrasi AIDL penuh belum aktif). Akses Android/data & obb saat ini menggunakan SAF."
+                            else "Akses Android/data & obb di Android 11+ menggunakan Storage Access Framework (SAF).",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
+                        )
 
                         SettingsSectionTitle("Jendela dan integrasi sistem")
                         SettingsSwitchRow("Terima file dari aplikasi lain", "Seret file dari aplikasi lain (mode split-screen / desktop) ke jendela ini untuk menyalinnya ke folder yang sedang dibuka", dragInEnabled, onDragInChange)
@@ -5618,13 +6275,25 @@ suspend fun listArchiveEntries(archiveFile: File, password: String? = null): Pai
     try {
         when {
             ext == "zip" -> {
-                val encrypted = net.lingala.zip4j.ZipFile(archiveFile).use { it.isEncrypted }
+                val z4j = net.lingala.zip4j.ZipFile(archiveFile)
+                val encrypted = z4j.use { it.isEncrypted }
+                val isSplit = try { net.lingala.zip4j.ZipFile(archiveFile).use { it.isSplitArchive } } catch (_: Exception) { false }
                 if (encrypted && password.isNullOrEmpty()) return@withContext emptyList<ArchiveEntryItem>() to true
-                ZipFile(archiveFile).use { zf ->
-                    val entries = zf.entries()
-                    while (entries.hasMoreElements()) {
-                        val e = entries.nextElement()
-                        result.add(ArchiveEntryItem(e.name, e.isDirectory, e.size.coerceAtLeast(0L)))
+                if (isSplit || encrypted) {
+                    val opener = if (!password.isNullOrEmpty()) net.lingala.zip4j.ZipFile(archiveFile, password.toCharArray()) else net.lingala.zip4j.ZipFile(archiveFile)
+                    opener.use { zf ->
+                        zf.fileHeaders.forEach { fh ->
+                            ensureActive()
+                            result.add(ArchiveEntryItem(fh.fileName, fh.isDirectory, fh.uncompressedSize.coerceAtLeast(0L)))
+                        }
+                    }
+                } else {
+                    ZipFile(archiveFile).use { zf ->
+                        val entries = zf.entries()
+                        while (entries.hasMoreElements()) {
+                            val e = entries.nextElement()
+                            result.add(ArchiveEntryItem(e.name, e.isDirectory, e.size.coerceAtLeast(0L)))
+                        }
                     }
                 }
             }
@@ -5640,12 +6309,17 @@ suspend fun listArchiveEntries(archiveFile: File, password: String? = null): Pai
                     }
                 }
             }
-            ext == "rar" -> openRar(archiveFile, password).use { a ->
-                var h = a.nextFileHeader()
-                while (h != null) {
-                    ensureActive()
-                    result.add(ArchiveEntryItem(h.fileName.replace("\\", "/"), h.isDirectory, h.fullUnpackSize.coerceAtLeast(0L)))
-                    h = a.nextFileHeader()
+            ext == "rar" -> {
+                if (isRar5Archive(archiveFile)) {
+                    return@withContext emptyList<ArchiveEntryItem>() to false
+                }
+                openRar(archiveFile, password).use { a ->
+                    var h = a.nextFileHeader()
+                    while (h != null) {
+                        ensureActive()
+                        result.add(ArchiveEntryItem(h.fileName.replace("\\", "/"), h.isDirectory, h.fullUnpackSize.coerceAtLeast(0L)))
+                        h = a.nextFileHeader()
+                    }
                 }
             }
             nameLower.endsWith(".tar.gz") || ext == "tgz" -> GzipCompressorInputStream(BufferedInputStream(FileInputStream(archiveFile))).use { g ->
@@ -5792,9 +6466,11 @@ suspend fun extractArchive(archiveFile: File, destDir: File, password: String? =
         val nameLower = archiveFile.name.lowercase()
         when {
             ext == "zip" -> {
-                if (!password.isNullOrEmpty()) {
-                    // zip4j mendukung ZIP terenkripsi dan memvalidasi path traversal sendiri.
-                    net.lingala.zip4j.ZipFile(archiveFile, password.toCharArray()).use { it.extractAll(destDir.absolutePath) }
+                val isSplit = try { net.lingala.zip4j.ZipFile(archiveFile).use { it.isSplitArchive } } catch (_: Exception) { false }
+                if (!password.isNullOrEmpty() || isSplit) {
+                    // zip4j mendukung ZIP terenkripsi & split archive (.z01/.zip) dan memvalidasi path traversal sendiri.
+                    val zf = if (!password.isNullOrEmpty()) net.lingala.zip4j.ZipFile(archiveFile, password.toCharArray()) else net.lingala.zip4j.ZipFile(archiveFile)
+                    zf.use { it.extractAll(destDir.absolutePath) }
                 } else {
                     ZipInputStream(BufferedInputStream(FileInputStream(archiveFile))).use { z ->
                         var e = z.nextEntry
@@ -5830,6 +6506,10 @@ suspend fun extractArchive(archiveFile: File, destDir: File, password: String? =
                 true
             }
             ext == "rar" -> {
+                if (isRar5Archive(archiveFile)) {
+                    if (createdDest) destDir.deleteRecursively()
+                    return@withContext false
+                }
                 openRar(archiveFile, password).use { a ->
                     var h = a.nextFileHeader()
                     while (h != null) {

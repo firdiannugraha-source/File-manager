@@ -80,4 +80,5 @@ dependencies {
     implementation("org.tukaani:xz:1.9")
     implementation("com.github.junrar:junrar:7.5.5")
     implementation("com.caverock:androidsvg-aar:1.4")
+    implementation("androidx.documentfile:documentfile:1.0.1")
 }

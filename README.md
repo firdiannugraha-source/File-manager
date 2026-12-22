@@ -1,10 +1,5 @@
 # FinManager
 
-
-
-
-
-
 > **A Desktop Explorer–inspired Android file manager** built for tablets, touchscreens, and desktop environments (Samsung DeX, ChromeOS, and Android 14+ freeform windows) with full keyboard and mouse support.
 
 ---
@@ -17,7 +12,6 @@ Get the latest **FinManager** APK using the links below:
 - **Latest CI Build:** [Download `FinManager-APK` Artifact (GitHub Actions)](https://github.com/firdiannugraha-source/File-manager/actions/workflows/build.yml)
 - **Landing Page / GitHub Pages:** [View FinManager Showcase](https://firdiannugraha-source.github.io/File-manager/)
 - **Source Code:** [github.com/firdiannugraha-source/File-manager](https://github.com/firdiannugraha-source/File-manager)
--
 
 ### Installation
 1. Download the `.apk` from **Releases**, or extract the **`FinManager-APK`** artifact from the **Actions** tab.
@@ -45,21 +39,15 @@ Built-in **Google Drive** integration uses Google Drive REST API v3 in OAuth **T
 
 | Home & Quick Access | Details View & PDF Preview Pane |
 | :---: | :---: |
-| [https://raw.githubusercontent.com/firdiannugraha-source/File-manager/main/docs/screenshots/home.jpg] | [https://raw.githubusercontent.com/firdiannugraha-source/File-manager/main/docs/screenshots/preview-pdf.jpg] |
+|  |  |
 
 | Action Menu & Utilities | Multi-Window Drag & Drop |
 | :---: | :---: |
-| [https://raw.githubusercontent.com/firdiannugraha-source/File-manager/main/docs/screenshots/%E2%80%8Baction-menu.jpg] | [https://raw.githubusercontent.com/firdiannugraha-source/File-manager/main/docs/screenshots/%E2%80%8Bdrag-drop-split.jpg] |
+|  |  |
 
 | Cross-App Drag & Drop (WhatsApp) |
 | :---: |
-| [https://raw.githubusercontent.com/firdiannugraha-source/File-manager/main/docs/screenshots/%E2%80%8Bdrag-drop-app.jpg] |
-
-
-
-
-
-> **File mapping:** `home.jpg` (1278), `preview-pdf.jpg` (1279), `action-menu.jpg` (1280), `drag-drop-split.jpg` (1281), `drag-drop-app.jpg` (1282).
+|  |
 
 ---
 
@@ -69,7 +57,7 @@ Built-in **Google Drive** integration uses Google Drive REST API v3 in OAuth **T
 - **Full Multi-Tab Browsing:** Open multiple folders in tabs, duplicate tabs, close other/right tabs, and reopen recently closed tabs (`Ctrl+Shift+T`).
 - **Split Pane (Dual Panel):** View two directories side by side for faster copying and moving.
 - **Multi-Window & Desktop Ready:** Resizeable window with `PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI` (*New window*) and a `900×640dp` default layout tuned for Samsung DeX, ChromeOS, and Android 14+ desktop mode.
-- **Collapsible Sidebar & Breadcrumbs:** Quick Access / Pinned folders, Recent folders & files, Drives, Network servers, and accurate SD card breadcrumb navigation.
+- **Collapsible Sidebar & Breadcrumbs:** Quick Access / Pinned folders, Recent folders & files, Drives, Network servers, Google Drive, and accurate SD card breadcrumb navigation.
 - **Light & Dark Themes:** Desktop-inspired palette featuring `#0067C0` (WinBlue) in light mode and `#60CDFF` in dark mode.
 
 ### 8 View Modes & Organization
@@ -193,8 +181,9 @@ To optionally sign your APK with a personal keystore, add these GitHub Repositor
 │       ├── AndroidManifest.xml          # Permissions, queries, FileProvider & multi-instance
 │       ├── java/com/firdian/winfilemanager/
 │       │   ├── MainActivity.kt          # Core FinManager UI & file management logic
+│       │   ├── GoogleDriveExplorer.kt   # Inline Google Drive REST API v3 explorer
 │       │   └── ui/theme/Theme.kt        # Desktop-inspired Light/Dark themes
-│       └── res/                         # App icons, strings & file_paths
+│       └── res/                         # App icons, strings, QR donate & file_paths
 ├── docs/screenshots/                    # Real device screenshots
 ├── CHANGELOG-BUGFIX.md                  # Bugfix & feature changelog
 ├── index.html                           # GitHub Pages landing page
@@ -205,7 +194,7 @@ To optionally sign your APK with a personal keystore, add these GitHub Repositor
 
 ## Recent Bugfixes
 
-Highlights from [CHANGELOG-BUGFIX.md](https://www.google.com/search?q=CHANGELOG-BUGFIX.md):
+Highlights from [CHANGELOG-BUGFIX.md](CHANGELOG-BUGFIX.md):
 - Right-clicking after block-select now preserves all selected items.
 - Strict validation for *Rename*, *New Folder*, *Undo*, and conflict handling prevents accidental overwrites.
 - Fixed SD card breadcrumb navigation and `FileProvider` support for external files.

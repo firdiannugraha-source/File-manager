@@ -1,0 +1,32 @@
+# Gradle
+.gradle/
+build/
+app/build/
+.externalNativeBuild/
+.cxx/
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+*.iws
+*.ipr
+local.properties
+captures/
+
+# Kunci & file rahasia (signing)
+*.jks
+*.keystore
+keystore.properties
+
+# Hasil build & file sementara
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+output-metadata.json
+*.log
+
+# File sistem OS
+.DS_Store
+Thumbs.db

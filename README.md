@@ -34,15 +34,31 @@ Get the latest **FinManager** APK using the links below:
 
 ## Screenshots
 
-| Home & Quick Access | Details View & PDF Preview Pane |
-| :---: | :---: |
-| [docs/screenshots/home.jpg] | [docs/screenshots/preview-pdf.jpg] |
-| **Action Menu & Utilities** | **Multi-Window Drag & Drop** |
-| [docs/screenshots/%E2%80%8Baction-menu.jpg] | [docs/screenshots/%E2%80%8Bdrag-drop-split.jpg] |
+<table>
+  <tr>
+    <th align="center">Home &amp; Quick Access</th>
+    <th align="center">Details View &amp; PDF Preview Pane</th>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/home.jpg" alt="FinManager Home" width="100%"></td>
+    <td><img src="docs/screenshots/preview-pdf.jpg" alt="FinManager PDF Preview" width="100%"></td>
+  </tr>
+  <tr>
+    <th align="center">Action Menu &amp; Utilities</th>
+    <th align="center">Multi-Window Drag &amp; Drop</th>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/%E2%80%8Baction-menu.jpg" alt="FinManager Action Menu" width="100%"></td>
+    <td><img src="docs/screenshots/%E2%80%8Bdrag-drop-split.jpg" alt="FinManager Multi-Window Drag and Drop" width="100%"></td>
+  </tr>
+  <tr>
+    <th align="center" colspan="2">Cross-App Drag &amp; Drop (WhatsApp)</th>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/screenshots/%E2%80%8Bdrag-drop-app.jpg" alt="FinManager Cross-App Drag and Drop" width="100%"></td>
+  </tr>
+</table>
 
-| Cross-App Drag & Drop (WhatsApp) |
-| :---: |
-| [docs/screenshots/%E2%80%8Bdrag-drop-app.jpg] |
 
 
 > **File mapping:** `home.jpg` (1278), `preview-pdf.jpg` (1279), `action-menu.jpg` (1280), `drag-drop-split.jpg` (1281), `drag-drop-app.jpg` (1282).

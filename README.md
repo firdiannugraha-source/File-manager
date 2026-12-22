@@ -45,15 +45,16 @@ Built-in **Google Drive** integration uses Google Drive REST API v3 in OAuth **T
 
 | Home & Quick Access | Details View & PDF Preview Pane |
 | :---: | :---: |
-| [docs/screenshots/home.jpg] | [docs/screenshots/preview-pdf.jpg] |
+| [https://raw.githubusercontent.com/firdiannugraha-source/File-manager/main/docs/screenshots/home.jpg] | [https://raw.githubusercontent.com/firdiannugraha-source/File-manager/main/docs/screenshots/preview-pdf.jpg] |
 
 | Action Menu & Utilities | Multi-Window Drag & Drop |
 | :---: | :---: |
-| [docs/screenshots/%E2%80%8Baction-menu.jpg] | [docs/screenshots/%E2%80%8Bdrag-drop-split.jpg] |
+| [https://raw.githubusercontent.com/firdiannugraha-source/File-manager/main/docs/screenshots/%E2%80%8Baction-menu.jpg] | [https://raw.githubusercontent.com/firdiannugraha-source/File-manager/main/docs/screenshots/%E2%80%8Bdrag-drop-split.jpg] |
 
 | Cross-App Drag & Drop (WhatsApp) |
 | :---: |
-| [docs/screenshots/%E2%80%8Bdrag-drop-app.jpg] |
+| [https://raw.githubusercontent.com/firdiannugraha-source/File-manager/main/docs/screenshots/%E2%80%8Bdrag-drop-app.jpg] |
+
 
 
 

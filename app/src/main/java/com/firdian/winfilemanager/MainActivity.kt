@@ -1681,6 +1681,7 @@ fun TabletFilesApp(
     }
 
     fun navigateTo(isHome: Boolean, dir: File, isRecycleBin: Boolean = false, recordHistory: Boolean = true) {
+        showCloudDriveDialog = false
         focusManager.clearFocus()
         if (!isHome && !isRecycleBin) recordRecentFolder(dir)
         tabs = tabs.map { tab ->
@@ -2258,13 +2259,13 @@ fun TabletFilesApp(
     @Composable
     fun SidebarContent(onItemSelected: () -> Unit = {}) {
         Column(modifier = Modifier.fillMaxSize().background(sidebarBg).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 12.dp)) {
-            SidebarRow("Home", Icons.Rounded.Home, accentBlue, activeTab.isHome, false, false, cardBg) { navigateTo(true, rootDir, false); onItemSelected() }
+            SidebarRow("Home", Icons.Rounded.Home, accentBlue, !showCloudDriveDialog && activeTab.isHome, false, false, cardBg) { navigateTo(true, rootDir, false); onItemSelected() }
 
             Spacer(modifier = Modifier.height(14.dp))
             Text("Pinned", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f), modifier = Modifier.padding(start = 10.dp, bottom = 6.dp))
 
             pinnedItems.forEach { item ->
-                val isSelected = !activeTab.isHome && !activeTab.isRecycleBin && activeTab.dir.absolutePath == item.dir.absolutePath
+                val isSelected = !showCloudDriveDialog && !activeTab.isHome && !activeTab.isRecycleBin && activeTab.dir.absolutePath == item.dir.absolutePath
                 val isExpanded = item.dir.absolutePath in expandedSidebarPaths
                 val isDropHovered = hoveredDropFolder?.absolutePath == item.dir.absolutePath
                 Column {
@@ -2284,7 +2285,7 @@ fun TabletFilesApp(
                             item.dir.listFiles()?.filter { it.isDirectory && it.absolutePath != recycleBinDir.absolutePath && (showHiddenItems || !it.name.startsWith(".")) }?.sortedBy { it.name.lowercase() }?.take(12) ?: emptyList()
                         }
                         subDirs.forEach { sub ->
-                            val subSelected = !activeTab.isHome && !activeTab.isRecycleBin && activeTab.dir.absolutePath == sub.absolutePath
+                            val subSelected = !showCloudDriveDialog && !activeTab.isHome && !activeTab.isRecycleBin && activeTab.dir.absolutePath == sub.absolutePath
                             val subDropHovered = hoveredDropFolder?.absolutePath == sub.absolutePath
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(start = 26.dp).onGloballyPositioned { coords -> dropTargetBounds[sub] = coords.boundsInRoot() }.clip(RoundedCornerShape(6.dp))
@@ -2304,7 +2305,7 @@ fun TabletFilesApp(
             Spacer(modifier = Modifier.height(14.dp))
             Text("Drives", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f), modifier = Modifier.padding(start = 10.dp, bottom = 6.dp))
             availableDrives.forEach { drive ->
-                SidebarRow(drive.label, if (drive.isInternal) Icons.Rounded.Storage else Icons.Rounded.Usb, if (drive.isInternal) Color(0xFF455A64) else Color(0xFF00897B), !activeTab.isHome && !activeTab.isRecycleBin && activeTab.dir.absolutePath == drive.dir.absolutePath, hoveredDropFolder?.absolutePath == drive.dir.absolutePath, false, cardBg) { navigateTo(false, drive.dir, false); onItemSelected() }
+                SidebarRow(drive.label, if (drive.isInternal) Icons.Rounded.Storage else Icons.Rounded.Usb, if (drive.isInternal) Color(0xFF455A64) else Color(0xFF00897B), !showCloudDriveDialog && !activeTab.isHome && !activeTab.isRecycleBin && activeTab.dir.absolutePath == drive.dir.absolutePath, hoveredDropFolder?.absolutePath == drive.dir.absolutePath, false, cardBg) { navigateTo(false, drive.dir, false); onItemSelected() }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -2319,7 +2320,7 @@ fun TabletFilesApp(
                     serverToBrowse = srv; onItemSelected()
                 }
             }
-            SidebarRow("Google Drive", Icons.Rounded.Cloud, Color(0xFF1A73E8), false, false, false, cardBg) {
+            SidebarRow("Google Drive", Icons.Rounded.Cloud, Color(0xFF1A73E8), showCloudDriveDialog, false, false, cardBg) {
                 showCloudDriveDialog = true
                 onItemSelected()
             }
@@ -2360,7 +2361,7 @@ fun TabletFilesApp(
                     onItemSelected()
                 }
             }
-            SidebarRow(if (trashEntries.isNotEmpty()) "Recycle Bin (${trashEntries.size})" else "Recycle Bin", Icons.Rounded.DeleteOutline, Color(0xFFE53935), activeTab.isRecycleBin, false, false, cardBg) { navigateTo(false, recycleBinDir, true); onItemSelected() }
+            SidebarRow(if (trashEntries.isNotEmpty()) "Recycle Bin (${trashEntries.size})" else "Recycle Bin", Icons.Rounded.DeleteOutline, Color(0xFFE53935), !showCloudDriveDialog && activeTab.isRecycleBin, false, false, cardBg) { navigateTo(false, recycleBinDir, true); onItemSelected() }
 
             Spacer(modifier = Modifier.weight(1f))
             Text("firdian nugraha", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f), modifier = Modifier.padding(start = 10.dp, top = 16.dp))
@@ -2947,7 +2948,8 @@ fun TabletFilesApp(
                             Surface(color = windowBg, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, borderColor), modifier = Modifier.weight(1f).height(34.dp)) {
                                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                     BreadcrumbChip("Home") { navigateTo(true, rootDir, false) }
-                                    if (activeTab.isRecycleBin) { Text(" › ", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)); BreadcrumbChip("Recycle Bin") {} }
+                                    if (showCloudDriveDialog) { Text(" › ", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)); BreadcrumbChip("Google Drive") {} }
+                                    else if (activeTab.isRecycleBin) { Text(" › ", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)); BreadcrumbChip("Recycle Bin") {} }
                                     else if (!activeTab.isHome) {
                                         Text(" › ", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
                                         val baseDrive = availableDrives.firstOrNull { isUnderDir(activeTab.dir, it.dir) } ?: DriveItem("Internal Storage", rootDir, true)
@@ -3288,7 +3290,27 @@ fun TabletFilesApp(
                                     }
                                 }
 
-                                if (activeTab.isHome) {
+                                if (showCloudDriveDialog) {
+                                    val selectedSingleFile = selectedFiles.singleOrNull()?.takeIf { it.isFile }
+                                    val targetDir = if (!activeTab.isHome && !activeTab.isRecycleBin && activeTab.dir.isDirectory && activeTab.dir.canWrite()) {
+                                        activeTab.dir
+                                    } else {
+                                        File(rootDir, "Download").apply { mkdirs() }
+                                    }
+                                    GoogleDriveExplorerPane(
+                                        account = googleDriveAccount,
+                                        localTargetDir = targetDir,
+                                        selectedLocalFile = selectedSingleFile,
+                                        authSignalTick = googleDriveAuthTick,
+                                        cardBg = cardBg,
+                                        borderColor = borderColor,
+                                        accentBlue = accentBlue,
+                                        onRequestSignIn = onRequestGoogleDriveSignIn,
+                                        onRequestConsent = onRequestGoogleDriveConsent,
+                                        onSignedOut = onGoogleDriveSignedOut,
+                                        onDownloaded = { refreshTrigger++ }
+                                    )
+                                } else if (activeTab.isHome) {
                                     Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(if (isCompact) 14.dp else 20.dp)) {
                                         CollapsibleSectionHeader(
                                             title = "Quick access",
@@ -3735,25 +3757,7 @@ fun TabletFilesApp(
         )
     }
 
-    if (showCloudDriveDialog) {
-        val selectedSingleFile = selectedFiles.singleOrNull()?.takeIf { it.isFile }
-        val targetDir = if (!activeTab.isHome && !activeTab.isRecycleBin && activeTab.dir.isDirectory && activeTab.dir.canWrite()) {
-            activeTab.dir
-        } else {
-            File(rootDir, "Download").apply { mkdirs() }
-        }
-        GoogleDriveBrowserDialog(
-            account = googleDriveAccount,
-            localTargetDir = targetDir,
-            selectedLocalFile = selectedSingleFile,
-            authSignalTick = googleDriveAuthTick,
-            onRequestSignIn = onRequestGoogleDriveSignIn,
-            onRequestConsent = onRequestGoogleDriveConsent,
-            onSignedOut = onGoogleDriveSignedOut,
-            onDownloaded = { refreshTrigger++ },
-            onDismiss = { showCloudDriveDialog = false }
-        )
-    }
+
 
     audioPlayerTarget?.let { audioFile ->
         var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }

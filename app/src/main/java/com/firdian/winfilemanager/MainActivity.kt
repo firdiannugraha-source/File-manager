@@ -109,6 +109,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -1276,6 +1277,7 @@ fun TabletFilesApp(
     var showSafBrowserDialog by remember { mutableStateOf(false) }
     var showSafPackageDialog by remember { mutableStateOf(false) }
     var showCloudDriveDialog by remember { mutableStateOf(false) }
+    var showDonateDialog by remember { mutableStateOf(false) }
     var cloudSaveSourceFile by remember { mutableStateOf<File?>(null) }
 
     LaunchedEffect(backgroundLockTick) {
@@ -2401,7 +2403,11 @@ fun TabletFilesApp(
             SidebarRow(if (trashEntries.isNotEmpty()) "Recycle Bin (${trashEntries.size})" else "Recycle Bin", Icons.Rounded.DeleteOutline, Color(0xFFE53935), !showCloudDriveDialog && activeTab.isRecycleBin, false, false, cardBg) { navigateTo(false, recycleBinDir, true); onItemSelected() }
 
             Spacer(modifier = Modifier.weight(1f))
-            Text("firdian nugraha", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f), modifier = Modifier.padding(start = 10.dp, top = 16.dp))
+            SidebarRow("Donate", Icons.Rounded.QrCode2, accentBlue, false, false, false, cardBg) {
+                showDonateDialog = true
+                onItemSelected()
+            }
+            Text("firdian nugraha", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f), modifier = Modifier.padding(start = 10.dp, top = 10.dp))
         }
     }
 
@@ -3845,6 +3851,67 @@ fun TabletFilesApp(
     }
 
 
+
+    if (showDonateDialog) {
+        AlertDialog(
+            onDismissRequest = { showDonateDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.QrCode2, contentDescription = null, tint = accentBlue, modifier = Modifier.size(22.dp))
+                    Text("Donate", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            text = {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        "Terima kasih sudah menggunakan FinManager! Dukungan sukarela lewat QRIS di bawah sangat membantu pengembangan aplikasi ini.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
+                    )
+                    Surface(
+                        color = Color.White,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, borderColor),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.qr_donate),
+                            contentDescription = "QRIS Donate FinManager",
+                            contentScale = androidx.compose.ui.layout.ContentScale.FillWidth,
+                            modifier = Modifier.fillMaxWidth().padding(8.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    try {
+                        val outDir = File(rootDir, "Download").apply { mkdirs() }
+                        val outFile = File(outDir, "QRIS_FinManager.jpg")
+                        val bmp = android.graphics.BitmapFactory.decodeResource(context.resources, R.drawable.qr_donate)
+                        outFile.outputStream().use { fos ->
+                            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, fos)
+                        }
+                        Toast.makeText(context, "QRIS disimpan ke Download/QRIS_FinManager.jpg", Toast.LENGTH_SHORT).show()
+                        refreshTrigger++
+                    } catch (e: Exception) {
+                        Toast.makeText(context, "Gagal menyimpan QR: ${e.message ?: ""}", Toast.LENGTH_SHORT).show()
+                    }
+                }) {
+                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Simpan QR")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDonateDialog = false }) { Text("Tutup") }
+            }
+        )
+    }
 
     audioPlayerTarget?.let { audioFile ->
         var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }

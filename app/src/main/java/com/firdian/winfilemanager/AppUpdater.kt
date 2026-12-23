@@ -263,7 +263,7 @@ fun UpdateAvailableDialog(
                 )
                 Text(
                     info.notes
-                        .replace(Regex("^#+\s*", RegexOption.MULTILINE), "")
+                        .replace(Regex("^#+\\s*", RegexOption.MULTILINE), "")
                         .replace("**", "")
                         .trim(),
                     fontSize = 12.sp,

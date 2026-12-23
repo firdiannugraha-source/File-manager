@@ -185,7 +185,7 @@ To optionally sign your APK with a personal keystore, add these GitHub Repositor
 │       │   └── ui/theme/Theme.kt        # Desktop-inspired Light/Dark themes
 │       └── res/                         # App icons, strings, QR donate & file_paths
 ├── docs/screenshots/                    # Real device screenshots
-├── CHANGELOG-BUGFIX.md                  # Bugfix & feature changelog
+├── CHANGELOG.md                  # Bugfix & feature changelog
 ├── index.html                           # GitHub Pages landing page
 └── README.md                            # Repository documentation
 ```
@@ -194,7 +194,7 @@ To optionally sign your APK with a personal keystore, add these GitHub Repositor
 
 ## Recent Bugfixes
 
-Highlights from [CHANGELOG-BUGFIX.md](CHANGELOG-BUGFIX.md):
+Highlights from [CHANGELOG.md](CHANGELOG.md):
 - Right-clicking after block-select now preserves all selected items.
 - Strict validation for *Rename*, *New Folder*, *Undo*, and conflict handling prevents accidental overwrites.
 - Fixed SD card breadcrumb navigation and `FileProvider` support for external files.

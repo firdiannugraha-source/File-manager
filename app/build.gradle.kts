@@ -13,7 +13,12 @@ android {
         targetSdk = 34
         // Otomatis naik tiap build GitHub Actions (1, 2, 3, dst.)
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
-        versionName = "1.0.${versionCode}"
+        // Sinkronkan versionName dengan tag rilis GitHub (mis. v1.1.4 -> 1.1.4)
+        val rawRef = System.getenv("GITHUB_REF_NAME")?.trim().orEmpty()
+        val tagVersion = if ((rawRef.startsWith("v") || rawRef.startsWith("V")) && rawRef.length > 1 && rawRef[1].isDigit()) {
+            rawRef.substring(1)
+        } else null
+        versionName = tagVersion ?: "1.0.${versionCode}"
     }
 
     signingConfigs {

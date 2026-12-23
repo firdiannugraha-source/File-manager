@@ -195,12 +195,7 @@ To optionally sign your APK with a personal keystore, add these GitHub Repositor
 ## Recent Bugfixes
 
 Highlights from [CHANGELOG.md](CHANGELOG.md):
-- Right-clicking after block-select now preserves all selected items.
-- Strict validation for *Rename*, *New Folder*, *Undo*, and conflict handling prevents accidental overwrites.
-- Fixed SD card breadcrumb navigation and `FileProvider` support for external files.
-- Added *zip-slip* protection and automatic cleanup of failed/cancelled archives and extraction folders.
-- Added `INTERNET` permission, safer `.part` downloads, and crash guards for audio/thumbnails.
-- Separated touch interactions (scroll/tap) from mouse interactions (block-select & drag & drop with `0.7s` auto-open folders).
+
 
 ---
 

@@ -256,7 +256,16 @@ fun UpdateAvailableDialog(
                 )
                 HorizontalDivider()
                 Text(
-                    info.notes,
+                    "Yang baru:",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    info.notes
+                        .replace(Regex("^#+\s*", RegexOption.MULTILINE), "")
+                        .replace("**", "")
+                        .trim(),
                     fontSize = 12.sp,
                     modifier = Modifier
                         .heightIn(max = 200.dp)

@@ -197,6 +197,7 @@ data class ExplorerTab(
     val id: Int,
     val isHome: Boolean = true,
     val isRecycleBin: Boolean = false,
+    val isThisDevice: Boolean = false,
     val dir: File,
     val backStack: List<File> = emptyList(),
     val forwardStack: List<File> = emptyList()
@@ -1753,20 +1754,21 @@ fun TabletFilesApp(
         }
     }
 
-    fun navigateTo(isHome: Boolean, dir: File, isRecycleBin: Boolean = false, recordHistory: Boolean = true) {
+    fun navigateTo(isHome: Boolean, dir: File, isRecycleBin: Boolean = false, recordHistory: Boolean = true, isThisDevice: Boolean = false) {
         showCloudDriveDialog = false
         focusManager.clearFocus()
-        if (!isHome && !isRecycleBin) recordRecentFolder(dir)
+        if (!isHome && !isRecycleBin && !isThisDevice) recordRecentFolder(dir)
         tabs = tabs.map { tab ->
             if (tab.id == activeTab.id) {
-                val newBack = if (recordHistory && !tab.isHome && !tab.isRecycleBin && tab.dir.absolutePath != dir.absolutePath) {
+                val newBack = if (recordHistory && !tab.isHome && !tab.isRecycleBin && !tab.isThisDevice && tab.dir.absolutePath != dir.absolutePath) {
                     (tab.backStack + tab.dir).takeLast(30)
                 } else tab.backStack
                 tab.copy(
                     isHome = isHome,
                     isRecycleBin = isRecycleBin,
+                    isThisDevice = isThisDevice,
                     dir = dir,
-                    backStack = if (isHome || isRecycleBin) emptyList() else newBack,
+                    backStack = if (isHome || isRecycleBin || isThisDevice) emptyList() else newBack,
                     forwardStack = if (recordHistory) emptyList() else tab.forwardStack
                 )
             } else tab
@@ -1780,15 +1782,15 @@ fun TabletFilesApp(
 
     fun goBack() {
         focusManager.clearFocus()
-        if (activeTab.isRecycleBin) {
-            navigateTo(isHome = true, dir = rootDir, isRecycleBin = false, recordHistory = false)
+        if (activeTab.isRecycleBin || activeTab.isThisDevice) {
+            navigateTo(isHome = true, dir = rootDir, isRecycleBin = false, recordHistory = false, isThisDevice = false)
             return
         }
         if (activeTab.backStack.isNotEmpty()) {
             val prev = activeTab.backStack.last()
             tabs = tabs.map { tab ->
                 if (tab.id == activeTab.id) {
-                    tab.copy(isHome = false, isRecycleBin = false, dir = prev, backStack = tab.backStack.dropLast(1), forwardStack = (tab.forwardStack + tab.dir).takeLast(30))
+                    tab.copy(isHome = false, isRecycleBin = false, isThisDevice = false, dir = prev, backStack = tab.backStack.dropLast(1), forwardStack = (tab.forwardStack + tab.dir).takeLast(30))
                 } else tab
             }
             selectedFiles = emptySet(); itemBounds.clear()
@@ -1805,7 +1807,7 @@ fun TabletFilesApp(
             val next = activeTab.forwardStack.last()
             tabs = tabs.map { tab ->
                 if (tab.id == activeTab.id) {
-                    tab.copy(isHome = false, isRecycleBin = false, dir = next, backStack = (tab.backStack + tab.dir).takeLast(30), forwardStack = tab.forwardStack.dropLast(1))
+                    tab.copy(isHome = false, isRecycleBin = false, isThisDevice = false, dir = next, backStack = (tab.backStack + tab.dir).takeLast(30), forwardStack = tab.forwardStack.dropLast(1))
                 } else tab
             }
             selectedFiles = emptySet(); itemBounds.clear()
@@ -2332,13 +2334,17 @@ fun TabletFilesApp(
     @Composable
     fun SidebarContent(onItemSelected: () -> Unit = {}) {
         Column(modifier = Modifier.fillMaxSize().background(sidebarBg).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 12.dp)) {
-            SidebarRow("Home", Icons.Rounded.Home, accentBlue, !showCloudDriveDialog && activeTab.isHome, false, false, cardBg) { navigateTo(true, rootDir, false); onItemSelected() }
+            // 1. Quick access (bintang kuning, menggantikan Home & tanpa label Pinned)
+            SidebarRow("Quick access", Icons.Rounded.Star, Color(0xFFFFC107), !showCloudDriveDialog && activeTab.isHome && !activeTab.isThisDevice, false, false, cardBg) {
+                navigateTo(isHome = true, dir = rootDir, isRecycleBin = false, isThisDevice = false)
+                onItemSelected()
+            }
 
-            Spacer(modifier = Modifier.height(14.dp))
-            Text("Pinned", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f), modifier = Modifier.padding(start = 10.dp, bottom = 6.dp))
+            Spacer(modifier = Modifier.height(2.dp))
 
+            // Folder yang disematkan langsung di bawah Quick access
             pinnedItems.forEach { item ->
-                val isSelected = !showCloudDriveDialog && !activeTab.isHome && !activeTab.isRecycleBin && activeTab.dir.absolutePath == item.dir.absolutePath
+                val isSelected = !showCloudDriveDialog && !activeTab.isHome && !activeTab.isRecycleBin && !activeTab.isThisDevice && activeTab.dir.absolutePath == item.dir.absolutePath
                 val isExpanded = item.dir.absolutePath in expandedSidebarPaths
                 val isDropHovered = hoveredDropFolder?.absolutePath == item.dir.absolutePath
                 Column {
@@ -2358,7 +2364,7 @@ fun TabletFilesApp(
                             item.dir.listFiles()?.filter { it.isDirectory && it.absolutePath != recycleBinDir.absolutePath && (showHiddenItems || !it.name.startsWith(".")) }?.sortedBy { it.name.lowercase() }?.take(12) ?: emptyList()
                         }
                         subDirs.forEach { sub ->
-                            val subSelected = !showCloudDriveDialog && !activeTab.isHome && !activeTab.isRecycleBin && activeTab.dir.absolutePath == sub.absolutePath
+                            val subSelected = !showCloudDriveDialog && !activeTab.isHome && !activeTab.isRecycleBin && !activeTab.isThisDevice && activeTab.dir.absolutePath == sub.absolutePath
                             val subDropHovered = hoveredDropFolder?.absolutePath == sub.absolutePath
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(start = 26.dp).onGloballyPositioned { coords -> dropTargetBounds[sub] = coords.boundsInRoot() }.clip(RoundedCornerShape(6.dp))
@@ -2375,32 +2381,93 @@ fun TabletFilesApp(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
-            Text("Drives", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f), modifier = Modifier.padding(start = 10.dp, bottom = 6.dp))
-            availableDrives.forEach { drive ->
-                SidebarRow(drive.label, if (drive.isInternal) Icons.Rounded.Storage else Icons.Rounded.Usb, if (drive.isInternal) Color(0xFF455A64) else Color(0xFF00897B), !showCloudDriveDialog && !activeTab.isHome && !activeTab.isRecycleBin && activeTab.dir.absolutePath == drive.dir.absolutePath, hoveredDropFolder?.absolutePath == drive.dir.absolutePath, false, cardBg) { navigateTo(false, drive.dir, false); onItemSelected() }
+            // Recycle Bin di dalam daftar Quick access
+            Box(modifier = Modifier.fillMaxWidth().padding(start = 20.dp)) {
+                SidebarRow(
+                    if (trashEntries.isNotEmpty()) "Recycle Bin (${trashEntries.size})" else "Recycle Bin",
+                    Icons.Rounded.DeleteOutline,
+                    Color(0xFFE53935),
+                    !showCloudDriveDialog && activeTab.isRecycleBin,
+                    false,
+                    true,
+                    cardBg
+                ) {
+                    navigateTo(false, recycleBinDir, true)
+                    onItemSelected()
+                }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
-            Row(modifier = Modifier.fillMaxWidth().padding(start = 10.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Network", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // 2. Google Drive (logo resmi warna-warni)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (showCloudDriveDialog) cardBg else Color.Transparent)
+                    .clickable {
+                        showCloudDriveDialog = true
+                        onItemSelected()
+                    }
+                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_google_drive),
+                    contentDescription = "Google Drive",
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    "Google Drive",
+                    fontSize = 13.sp,
+                    fontWeight = if (showCloudDriveDialog) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            // 3. This device (membuka daftar Internal Storage, SD Card, USB + bar storage di panel kanan)
+            SidebarRow(
+                "This device",
+                Icons.Rounded.Computer,
+                accentBlue,
+                !showCloudDriveDialog && activeTab.isThisDevice,
+                false,
+                false,
+                cardBg
+            ) {
+                navigateTo(isHome = false, dir = rootDir, isRecycleBin = false, isThisDevice = true)
+                onItemSelected()
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            // 4. Network (dengan tombol + untuk menambah server)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 8.dp, top = 4.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Rounded.Language, contentDescription = null, tint = Color(0xFF0288D1), modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Network", fontSize = 13.sp, fontWeight = FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 IconButton(onClick = { showAddServerDialog = true }, modifier = Modifier.size(22.dp)) {
                     Icon(Icons.Rounded.Add, contentDescription = "Add Server", modifier = Modifier.size(15.dp))
                 }
             }
             networkServers.forEach { srv ->
-                SidebarRow(srv.name, Icons.Rounded.Cloud, Color(0xFF0288D1), false, false, false, cardBg) {
-                    serverToBrowse = srv; onItemSelected()
+                Box(modifier = Modifier.fillMaxWidth().padding(start = 16.dp)) {
+                    SidebarRow(srv.name, Icons.Rounded.Cloud, Color(0xFF0288D1), false, false, false, cardBg) {
+                        serverToBrowse = srv; onItemSelected()
+                    }
                 }
             }
-            SidebarRow("Google Drive", Icons.Rounded.Cloud, Color(0xFF1A73E8), showCloudDriveDialog, false, false, cardBg) {
-                showCloudDriveDialog = true
-                onItemSelected()
-            }
-
-
-            Spacer(modifier = Modifier.height(8.dp))
-            SidebarRow(if (trashEntries.isNotEmpty()) "Recycle Bin (${trashEntries.size})" else "Recycle Bin", Icons.Rounded.DeleteOutline, Color(0xFFE53935), !showCloudDriveDialog && activeTab.isRecycleBin, false, false, cardBg) { navigateTo(false, recycleBinDir, true); onItemSelected() }
 
             Spacer(modifier = Modifier.weight(1f))
             SidebarRow("Donate", Icons.Rounded.QrCode2, accentBlue, false, false, false, cardBg) {
@@ -3004,7 +3071,7 @@ fun TabletFilesApp(
                         LazyRow(modifier = Modifier.weight(1f, fill = false), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                             items(tabs, key = { it.id }) { tab ->
                                 val isSelected = tab.id == activeTab.id
-                                val tabTitle = when { tab.isHome -> "Home"; tab.isRecycleBin -> "Recycle Bin"; tab.dir == rootDir -> "Internal"; else -> tab.dir.name }
+                                val tabTitle = when { tab.isThisDevice -> "This device"; tab.isHome -> "Quick access"; tab.isRecycleBin -> "Recycle Bin"; tab.dir == rootDir -> "Internal"; else -> tab.dir.name }
                                 Surface(
                                     color = if (isSelected) cardBg else Color.Transparent,
                                     shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 6.dp, bottomEnd = 6.dp),
@@ -3012,7 +3079,7 @@ fun TabletFilesApp(
                                     modifier = Modifier.height(34.dp).widthIn(min = 100.dp, max = 180.dp).clickable { focusManager.clearFocus(); activeTabId = tab.id; searchQuery = ""; showSearchBarCompact = false; selectedFiles = emptySet(); itemBounds.clear() }
                                 ) {
                                     Row(modifier = Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(when { tab.isHome -> Icons.Rounded.Home; tab.isRecycleBin -> Icons.Rounded.DeleteOutline; else -> Icons.Rounded.Folder }, contentDescription = null, tint = when { tab.isHome -> accentBlue; tab.isRecycleBin -> Color(0xFFE53935); else -> Color(0xFFFFCA28) }, modifier = Modifier.size(16.dp))
+                                        Icon(when { tab.isThisDevice -> Icons.Rounded.Computer; tab.isHome -> Icons.Rounded.Star; tab.isRecycleBin -> Icons.Rounded.DeleteOutline; else -> Icons.Rounded.Folder }, contentDescription = null, tint = when { tab.isThisDevice -> accentBlue; tab.isHome -> Color(0xFFFFC107); tab.isRecycleBin -> Color(0xFFE53935); else -> Color(0xFFFFCA28) }, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(tabTitle, fontSize = 12.sp, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                         if (tabs.size > 1) IconButton(onClick = { closedTabs = (closedTabs + tab).takeLast(10); val r = tabs.filter { it.id != tab.id }; tabs = r; if (activeTabId == tab.id) activeTabId = r.last().id; selectedFiles = emptySet(); itemBounds.clear() }, modifier = Modifier.size(20.dp)) { Icon(Icons.Rounded.Close, contentDescription = "Close Tab", modifier = Modifier.size(13.dp)) }
@@ -3034,16 +3101,20 @@ fun TabletFilesApp(
                             IconButton(onClick = { goBack() }, enabled = !activeTab.isHome, modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.ArrowBack, contentDescription = "Back", modifier = Modifier.size(17.dp)) }
                             if (!isCompact) {
                                 IconButton(onClick = { goForward() }, enabled = activeTab.forwardStack.isNotEmpty(), modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.ArrowForward, contentDescription = "Forward", modifier = Modifier.size(17.dp)) }
-                                IconButton(onClick = { goUp() }, enabled = !activeTab.isHome && !activeTab.isRecycleBin && activeTab.dir.absolutePath != rootDir.absolutePath, modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.ArrowUpward, contentDescription = "Up", modifier = Modifier.size(17.dp)) }
+                                IconButton(onClick = { goUp() }, enabled = !activeTab.isHome && !activeTab.isRecycleBin && !activeTab.isThisDevice && activeTab.dir.absolutePath != rootDir.absolutePath, modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.ArrowUpward, contentDescription = "Up", modifier = Modifier.size(17.dp)) }
                                 IconButton(onClick = { focusManager.clearFocus(); refreshTrigger++ }, modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", modifier = Modifier.size(17.dp)) }
                             }
                             Spacer(modifier = Modifier.width(4.dp))
                             Surface(color = windowBg, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, borderColor), modifier = Modifier.weight(1f).height(34.dp)) {
                                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    BreadcrumbChip("Home") { navigateTo(true, rootDir, false) }
+                                    if (activeTab.isThisDevice && !showCloudDriveDialog) {
+                                        BreadcrumbChip("This device") { navigateTo(false, rootDir, false, isThisDevice = true) }
+                                    } else {
+                                        BreadcrumbChip("Quick access") { navigateTo(true, rootDir, false) }
+                                    }
                                     if (showCloudDriveDialog) { Text(" › ", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)); BreadcrumbChip("Google Drive") {} }
                                     else if (activeTab.isRecycleBin) { Text(" › ", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)); BreadcrumbChip("Recycle Bin") {} }
-                                    else if (!activeTab.isHome) {
+                                    else if (!activeTab.isHome && !activeTab.isThisDevice) {
                                         Text(" › ", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
                                         val baseDrive = availableDrives.firstOrNull { isUnderDir(activeTab.dir, it.dir) } ?: DriveItem("Internal Storage", rootDir, true)
                                         BreadcrumbChip(if (baseDrive.isInternal) "Storage" else baseDrive.label) { navigateTo(false, baseDrive.dir, false) }
@@ -3403,6 +3474,114 @@ fun TabletFilesApp(
                                         onSignedOut = onGoogleDriveSignedOut,
                                         onDownloaded = { refreshTrigger++ }
                                     )
+                                } else if (activeTab.isThisDevice) {
+                                    Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(if (isCompact) 14.dp else 20.dp)) {
+                                        Text(
+                                            "Folders (${defaultPinnedItems.size})",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
+                                            modifier = Modifier.padding(bottom = 10.dp)
+                                        )
+                                        val folderCols = if (isCompact) 2 else 3
+                                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            defaultPinnedItems.chunked(folderCols).forEach { rowItems ->
+                                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                    rowItems.forEach { item ->
+                                                        val isSelected = selectedFiles.any { it.absolutePath == item.dir.absolutePath }
+                                                        Surface(
+                                                            color = if (isSelected) selectedBg else cardBg,
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            border = BorderStroke(1.dp, if (isSelected) accentBlue else borderColor),
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .clickable {
+                                                                    if (!item.dir.exists()) item.dir.mkdirs()
+                                                                    navigateTo(false, item.dir, false)
+                                                                }
+                                                        ) {
+                                                            Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                                Icon(item.icon, contentDescription = null, tint = item.iconTint, modifier = Modifier.size(28.dp))
+                                                                Spacer(modifier = Modifier.width(12.dp))
+                                                                Text(item.label, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                            }
+                                                        }
+                                                    }
+                                                    if (rowItems.size < folderCols) repeat(folderCols - rowItems.size) { Spacer(modifier = Modifier.weight(1f)) }
+                                                }
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.height(24.dp))
+
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                "Devices and drives (${availableDrives.size})",
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
+                                            )
+                                            TextButton(onClick = { startStorageAnalysis() }) {
+                                                Icon(Icons.Rounded.PieChart, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Analyze Storage", fontSize = 12.sp)
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        val driveCols = if (isCompact) 1 else 2
+                                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            availableDrives.chunked(driveCols).forEach { driveRow ->
+                                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                    driveRow.forEach { drive ->
+                                                        val info = remember(drive, refreshTrigger) { getStorageSummary(drive.dir) }
+                                                        val isDriveSelected = selectedFiles.any { it.absolutePath == drive.dir.absolutePath }
+                                                        val barColor = if (info.usedRatio >= 0.9f) Color(0xFFE53935) else accentBlue
+                                                        var drivePointerType by remember { mutableStateOf(PointerType.Touch) }
+                                                        @OptIn(ExperimentalFoundationApi::class)
+                                                        Surface(
+                                                            color = if (isDriveSelected) selectedBg else cardBg,
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            border = BorderStroke(1.dp, if (isDriveSelected) accentBlue else borderColor),
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .adaptiveItemPointer { drivePointerType = it }
+                                                                .combinedClickable(
+                                                                    onClick = { if (drivePointerType == PointerType.Mouse) selectedFiles = setOf(drive.dir) else navigateTo(false, drive.dir, false) },
+                                                                    onDoubleClick = { navigateTo(false, drive.dir, false) }
+                                                                )
+                                                        ) {
+                                                            Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                                Icon(
+                                                                    if (drive.isInternal) Icons.Rounded.Storage else Icons.Rounded.Usb,
+                                                                    contentDescription = null,
+                                                                    tint = if (drive.isInternal) Color(0xFF78909C) else Color(0xFF00897B),
+                                                                    modifier = Modifier.size(36.dp)
+                                                                )
+                                                                Spacer(modifier = Modifier.width(14.dp))
+                                                                Column(modifier = Modifier.weight(1f)) {
+                                                                    Text(drive.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                                    Spacer(modifier = Modifier.height(7.dp))
+                                                                    LinearProgressIndicator(
+                                                                        progress = { info.usedRatio.coerceIn(0f, 1f) },
+                                                                        color = barColor,
+                                                                        trackColor = borderColor,
+                                                                        modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))
+                                                                    )
+                                                                    Spacer(modifier = Modifier.height(5.dp))
+                                                                    Text(
+                                                                        "${info.freeText} free of ${info.totalText}",
+                                                                        fontSize = 11.sp,
+                                                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    if (driveRow.size < driveCols) repeat(driveCols - driveRow.size) { Spacer(modifier = Modifier.weight(1f)) }
+                                                }
+                                            }
+                                        }
+                                    }
                                 } else if (activeTab.isHome) {
                                     Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(if (isCompact) 14.dp else 20.dp)) {
                                         CollapsibleSectionHeader(

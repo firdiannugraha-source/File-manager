@@ -4226,9 +4226,14 @@ fun TabletFilesApp(
     if (showImageViewer && imageViewerList.isNotEmpty()) {
         val currentImg = imageViewerList[imageViewerIndex.coerceIn(imageViewerList.indices)]
         var fullBitmap by remember(currentImg) { mutableStateOf<Bitmap?>(null) }
+        var isImgLoading by remember(currentImg) { mutableStateOf(true) }
         var scale by remember(currentImg) { mutableStateOf(1f) }
         var offset by remember(currentImg) { mutableStateOf(Offset.Zero) }
-        LaunchedEffect(currentImg) { fullBitmap = loadThumbnail(currentImg, 1440) }
+        LaunchedEffect(currentImg) {
+            isImgLoading = true
+            fullBitmap = loadThumbnail(currentImg, 1440)
+            isImgLoading = false
+        }
         Dialog(onDismissRequest = { showImageViewer = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Box(
                 modifier = Modifier.fillMaxSize().background(Color.Black)
@@ -4240,12 +4245,36 @@ fun TabletFilesApp(
                         }
                     }
             ) {
-                fullBitmap?.let { bmp ->
-                    Image(
-                        bitmap = bmp.asImageBitmap(), contentDescription = currentImg.name, contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize().padding(16.dp).graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y)
-                    )
-                } ?: CircularProgressIndicator(color = Color.White, modifier = Modifier.align(Alignment.Center))
+                val bmp = fullBitmap
+                when {
+                    bmp != null -> {
+                        Image(
+                            bitmap = bmp.asImageBitmap(), contentDescription = currentImg.name, contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize().padding(16.dp).graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y)
+                        )
+                    }
+                    isImgLoading -> {
+                        CircularProgressIndicator(color = Color.White, modifier = Modifier.align(Alignment.Center))
+                    }
+                    else -> {
+                        Column(
+                            modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(Icons.Rounded.BrokenImage, contentDescription = null, tint = Color.LightGray, modifier = Modifier.size(56.dp))
+                            Text(
+                                "Gambar gagal dimuat (${currentImg.extension.uppercase().ifEmpty { "UNKNOWN" }})",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Button(onClick = { openFile(context, currentImg) }) {
+                                Text("Buka di Aplikasi Lain")
+                            }
+                        }
+                    }
+                }
 
                 Row(modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).background(Color(0x88000000)).padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(currentImg.name, color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -6445,6 +6474,7 @@ fun SettingsDialog(
     onOpenNewWindow: () -> Unit, onPinFolderShortcut: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val s = LocalAppStrings.current
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(modifier = Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
             Surface(
@@ -6453,7 +6483,6 @@ fun SettingsDialog(
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     Row(modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        val s = LocalAppStrings.current
                         Text(s.settings, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                         IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, contentDescription = "Tutup") }
                     }
@@ -6971,6 +7000,7 @@ suspend fun loadThumbnail(file: File, targetSize: Int): Bitmap? = withContext(Di
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val source = ImageDecoder.createSource(file)
                 return@withContext ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                     val maxDim = maxOf(info.size.width, info.size.height)
                     if (maxDim > targetSize) {
                         val ratio = maxDim.toFloat() / targetSize.toFloat()

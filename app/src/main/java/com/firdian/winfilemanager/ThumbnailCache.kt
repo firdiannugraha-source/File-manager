@@ -124,6 +124,7 @@ object ThumbnailCache {
         if (file.extension.lowercase() in setOf("heic", "heif") && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val source = ImageDecoder.createSource(file)
             return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 val maxDim = maxOf(info.size.width, info.size.height)
                 if (maxDim > targetSize) {
                     val ratio = maxDim.toFloat() / targetSize.toFloat()

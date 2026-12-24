@@ -229,6 +229,7 @@ fun UpdateAvailableDialog(
     onSkip: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val s = LocalAppStrings.current
     var isDownloading by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf(0f) }
     var statusText by remember { mutableStateOf("") }
@@ -244,7 +245,7 @@ fun UpdateAvailableDialog(
             )
         },
         title = {
-            Text("Pembaruan Tersedia", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+            Text(s.updateAvailable, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -256,7 +257,7 @@ fun UpdateAvailableDialog(
                 )
                 HorizontalDivider()
                 Text(
-                    "Yang baru:",
+                    s.whatsNew,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface
@@ -302,7 +303,7 @@ fun UpdateAvailableDialog(
                     val url = info.apkUrl
                     if (url != null) {
                         isDownloading = true
-                        statusText = "Menyiapkan unduhan..."
+                        statusText = s.preparingDownload
                         scope.launch {
                             val res = downloadAndInstallApk(
                                 context = context,
@@ -333,16 +334,16 @@ fun UpdateAvailableDialog(
                     }
                 }
             ) {
-                Text(if (info.apkUrl != null) "Update Sekarang" else "Buka GitHub")
+                Text(if (info.apkUrl != null) s.updateNow else s.openGitHub)
             }
         },
         dismissButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(enabled = !isDownloading, onClick = onSkip) {
-                    Text("Lewati")
+                    Text(s.skip)
                 }
                 TextButton(enabled = !isDownloading, onClick = onDismiss) {
-                    Text("Nanti")
+                    Text(s.later)
                 }
             }
         }

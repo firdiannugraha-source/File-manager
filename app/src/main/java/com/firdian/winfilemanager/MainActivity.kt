@@ -1036,8 +1036,16 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(Unit) {
                 googleDriveAccountState.value = GoogleSignIn.getLastSignedInAccount(this@MainActivity)
             }
+            var appLanguage by remember { mutableStateOf(loadSavedAppLanguage(this@MainActivity)) }
+            val currentStrings = remember(appLanguage) { resolveAppStrings(appLanguage) }
             WinFileManagerTheme(darkTheme = isDarkMode) {
+                androidx.compose.runtime.CompositionLocalProvider(LocalAppStrings provides currentStrings) {
                 TabletFilesApp(
+                    appLanguage = appLanguage,
+                    onAppLanguageChange = { lang ->
+                        appLanguage = lang
+                        saveAppLanguage(this@MainActivity, lang)
+                    },
                     isDarkMode = isDarkMode,
                     onToggleTheme = {
                         isDarkMode = !isDarkMode
@@ -1118,6 +1126,7 @@ class MainActivity : ComponentActivity() {
                     onIncomingDirHandled = { incomingDirState.value = null },
                     onIncomingUriHandled = { incomingUriState.value = null }
                 )
+                }
             }
         }
         setupDragIn()
@@ -1190,6 +1199,8 @@ fun Modifier.adaptiveItemPointer(
 fun TabletFilesApp(
     isDarkMode: Boolean,
     onToggleTheme: () -> Unit,
+    appLanguage: AppLanguage = AppLanguage.SYSTEM,
+    onAppLanguageChange: (AppLanguage) -> Unit = {},
     incomingUri: Uri? = null,
     resumeTick: Int = 0,
     incomingDir: String? = null,
@@ -2331,6 +2342,7 @@ fun TabletFilesApp(
 
     fun shareFile(file: File) = shareFiles(listOf(file))
 
+    val s = LocalAppStrings.current
     var pendingAppUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
 
@@ -2344,7 +2356,7 @@ fun TabletFilesApp(
         Surface(color = sidebarBg, contentColor = MaterialTheme.colorScheme.onSurface, modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 12.dp)) {
             // 1. Quick access (bintang kuning, menggantikan Home & tanpa label Pinned)
-            SidebarRow("Quick access", Icons.Rounded.Star, Color(0xFFFFC107), !showCloudDriveDialog && activeTab.isHome && !activeTab.isThisDevice, false, false, cardBg) {
+            SidebarRow(s.quickAccess, Icons.Rounded.Star, Color(0xFFFFC107), !showCloudDriveDialog && activeTab.isHome && !activeTab.isThisDevice, false, false, cardBg) {
                 navigateTo(isHome = true, dir = rootDir, isRecycleBin = false, isThisDevice = false)
                 onItemSelected()
             }
@@ -2393,7 +2405,7 @@ fun TabletFilesApp(
             // Recycle Bin di dalam daftar Quick access
             Box(modifier = Modifier.fillMaxWidth().padding(start = 20.dp)) {
                 SidebarRow(
-                    if (trashEntries.isNotEmpty()) "Recycle Bin (${trashEntries.size})" else "Recycle Bin",
+                    if (trashEntries.isNotEmpty()) "${s.recycleBin} (${trashEntries.size})" else s.recycleBin,
                     Icons.Rounded.DeleteOutline,
                     Color(0xFFE53935),
                     !showCloudDriveDialog && activeTab.isRecycleBin,
@@ -2428,7 +2440,7 @@ fun TabletFilesApp(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    "Google Drive",
+                    s.googleDrive,
                     color = MaterialTheme.colorScheme.onSurface,
                     fontSize = 13.sp,
                     fontWeight = if (showCloudDriveDialog) FontWeight.SemiBold else FontWeight.Normal,
@@ -2442,7 +2454,7 @@ fun TabletFilesApp(
 
             // 3. This device (membuka daftar Internal Storage, SD Card, USB + bar storage di panel kanan)
             SidebarRow(
-                "This device",
+                s.thisDevice,
                 Icons.Rounded.Computer,
                 accentBlue,
                 !showCloudDriveDialog && activeTab.isThisDevice,
@@ -2465,7 +2477,7 @@ fun TabletFilesApp(
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Rounded.Language, contentDescription = null, tint = Color(0xFF0288D1), modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Network", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(s.network, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 IconButton(onClick = { showAddServerDialog = true }, modifier = Modifier.size(22.dp)) {
                     Icon(Icons.Rounded.Add, contentDescription = "Add Server", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f), modifier = Modifier.size(15.dp))
@@ -2480,7 +2492,7 @@ fun TabletFilesApp(
             }
 
             Spacer(modifier = Modifier.weight(1f))
-            SidebarRow("Donate", Icons.Rounded.QrCode2, accentBlue, false, false, false, cardBg) {
+            SidebarRow(s.donate, Icons.Rounded.QrCode2, accentBlue, false, false, false, cardBg) {
                 showDonateDialog = true
                 onItemSelected()
             }
@@ -3082,7 +3094,7 @@ fun TabletFilesApp(
                         LazyRow(modifier = Modifier.weight(1f, fill = false), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                             items(tabs, key = { it.id }) { tab ->
                                 val isSelected = tab.id == activeTab.id
-                                val tabTitle = when { tab.isThisDevice -> "This device"; tab.isHome -> "Quick access"; tab.isRecycleBin -> "Recycle Bin"; tab.dir == rootDir -> "Internal"; else -> tab.dir.name }
+                                val tabTitle = when { tab.isThisDevice -> s.thisDevice; tab.isHome -> s.quickAccess; tab.isRecycleBin -> s.recycleBin; tab.dir == rootDir -> "Internal"; else -> tab.dir.name }
                                 Surface(
                                     color = if (isSelected) cardBg else Color.Transparent,
                                     shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 6.dp, bottomEnd = 6.dp),
@@ -3119,12 +3131,12 @@ fun TabletFilesApp(
                             Surface(color = windowBg, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, borderColor), modifier = Modifier.weight(1f).height(34.dp)) {
                                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                     if (activeTab.isThisDevice && !showCloudDriveDialog) {
-                                        BreadcrumbChip("This device") { navigateTo(false, rootDir, false, isThisDevice = true) }
+                                        BreadcrumbChip(s.thisDevice) { navigateTo(false, rootDir, false, isThisDevice = true) }
                                     } else {
-                                        BreadcrumbChip("Quick access") { navigateTo(true, rootDir, false) }
+                                        BreadcrumbChip(s.quickAccess) { navigateTo(true, rootDir, false) }
                                     }
-                                    if (showCloudDriveDialog) { Text(" › ", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)); BreadcrumbChip("Google Drive") {} }
-                                    else if (activeTab.isRecycleBin) { Text(" › ", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)); BreadcrumbChip("Recycle Bin") {} }
+                                    if (showCloudDriveDialog) { Text(" › ", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)); BreadcrumbChip(s.googleDrive) {} }
+                                    else if (activeTab.isRecycleBin) { Text(" › ", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)); BreadcrumbChip(s.recycleBin) {} }
                                     else if (!activeTab.isHome && !activeTab.isThisDevice) {
                                         Text(" › ", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
                                         val baseDrive = availableDrives.firstOrNull { isUnderDir(activeTab.dir, it.dir) } ?: DriveItem("Internal Storage", rootDir, true)
@@ -3488,7 +3500,7 @@ fun TabletFilesApp(
                                 } else if (activeTab.isThisDevice) {
                                     Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(if (isCompact) 14.dp else 20.dp)) {
                                         Text(
-                                            "Folders (${defaultPinnedItems.size})",
+                                            "${s.folders} (${defaultPinnedItems.size})",
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
@@ -3527,7 +3539,7 @@ fun TabletFilesApp(
 
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                             Text(
-                                                "Devices and drives (${availableDrives.size})",
+                                                "${s.devicesAndDrives} (${availableDrives.size})",
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
@@ -3535,7 +3547,7 @@ fun TabletFilesApp(
                                             TextButton(onClick = { startStorageAnalysis() }) {
                                                 Icon(Icons.Rounded.PieChart, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(modifier = Modifier.width(4.dp))
-                                                Text("Analyze Storage", fontSize = 12.sp)
+                                                Text(s.analyzeStorage, fontSize = 12.sp)
                                             }
                                         }
                                         Spacer(modifier = Modifier.height(6.dp))
@@ -3570,7 +3582,48 @@ fun TabletFilesApp(
                                                                 )
                                                                 Spacer(modifier = Modifier.width(14.dp))
                                                                 Column(modifier = Modifier.weight(1f)) {
-                                                                    Text(drive.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                                    Row(
+                                                                        modifier = Modifier.fillMaxWidth(),
+                                                                        verticalAlignment = Alignment.CenterVertically,
+                                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                                    ) {
+                                                                        Text(drive.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                                                        Surface(
+                                                                            color = (if (drive.isInternal) accentBlue else Color(0xFF00897B)).copy(alpha = 0.16f),
+                                                                            shape = RoundedCornerShape(4.dp)
+                                                                        ) {
+                                                                            Text(
+                                                                                if (drive.isInternal) s.internalBadge else s.externalBadge,
+                                                                                fontSize = 9.sp,
+                                                                                fontWeight = FontWeight.Bold,
+                                                                                color = if (drive.isInternal) accentBlue else Color(0xFF00897B),
+                                                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                                            )
+                                                                        }
+                                                                    }
+                                                                    if (!drive.isInternal) {
+                                                                        Row(
+                                                                            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                                                                            horizontalArrangement = Arrangement.End
+                                                                        ) {
+                                                                            TextButton(
+                                                                                onClick = {
+                                                                                    try {
+                                                                                        context.startActivity(Intent(android.provider.Settings.ACTION_INTERNAL_STORAGE_SETTINGS))
+                                                                                        Toast.makeText(context, s.ejectHint, Toast.LENGTH_LONG).show()
+                                                                                    } catch (_: Exception) {
+                                                                                        Toast.makeText(context, s.ejectHint, Toast.LENGTH_LONG).show()
+                                                                                    }
+                                                                                },
+                                                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                                                                modifier = Modifier.height(24.dp)
+                                                                            ) {
+                                                                                Icon(Icons.Rounded.Eject, contentDescription = s.eject, modifier = Modifier.size(13.dp))
+                                                                                Spacer(modifier = Modifier.width(3.dp))
+                                                                                Text(s.eject, fontSize = 10.sp)
+                                                                            }
+                                                                        }
+                                                                    }
                                                                     Spacer(modifier = Modifier.height(7.dp))
                                                                     LinearProgressIndicator(
                                                                         progress = { info.usedRatio.coerceIn(0f, 1f) },
@@ -3580,7 +3633,7 @@ fun TabletFilesApp(
                                                                     )
                                                                     Spacer(modifier = Modifier.height(5.dp))
                                                                     Text(
-                                                                        "${info.freeText} free of ${info.totalText}",
+                                                                        String.format(s.freeOfFormat, info.freeText, info.totalText),
                                                                         fontSize = 11.sp,
                                                                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
                                                                     )
@@ -3719,7 +3772,7 @@ fun TabletFilesApp(
                                         Spacer(modifier = Modifier.height(20.dp))
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                             Text("Drives", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f))
-                                            TextButton(onClick = { startStorageAnalysis() }) { Icon(Icons.Rounded.PieChart, contentDescription = null, modifier = Modifier.size(16.dp)); Spacer(modifier = Modifier.width(4.dp)); Text("Analyze Storage", fontSize = 12.sp) }
+                                            TextButton(onClick = { startStorageAnalysis() }) { Icon(Icons.Rounded.PieChart, contentDescription = null, modifier = Modifier.size(16.dp)); Spacer(modifier = Modifier.width(4.dp)); Text(s.analyzeStorage, fontSize = 12.sp) }
                                         }
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                             items(availableDrives) { drive ->
@@ -3736,7 +3789,7 @@ fun TabletFilesApp(
                                                             Spacer(modifier = Modifier.height(6.dp))
                                                             LinearProgressIndicator(progress = { info.usedRatio }, color = accentBlue, trackColor = borderColor, modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)))
                                                             Spacer(modifier = Modifier.height(4.dp))
-                                                            Text("${info.freeText} free of ${info.totalText}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                                                            Text(String.format(s.freeOfFormat, info.freeText, info.totalText), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
                                                         }
                                                     }
                                                 }
@@ -3746,7 +3799,7 @@ fun TabletFilesApp(
                                 } else if (activeTab.isRecycleBin) {
                                     if (displayedTrash.isEmpty()) {
                                         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                            Column(horizontalAlignment = Alignment.CenterHorizontally) { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f), modifier = Modifier.size(64.dp)); Spacer(modifier = Modifier.height(10.dp)); Text("Recycle Bin kosong", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)) }
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f), modifier = Modifier.size(64.dp)); Spacer(modifier = Modifier.height(10.dp)); Text(s.recycleBinEmpty, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)) }
                                         }
                                     } else {
                                         LazyColumn(contentPadding = PaddingValues(if (isCompact) 12.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
@@ -4406,6 +4459,8 @@ fun TabletFilesApp(
     if (showSettings) {
         SettingsDialog(
             isDarkMode = isDarkMode, onToggleTheme = onToggleTheme,
+            appLanguage = appLanguage,
+            onAppLanguageChange = onAppLanguageChange,
             installedVersion = remember { getInstalledVersionName(context) },
             isCheckingUpdate = isCheckingUpdate,
             onCheckUpdates = {
@@ -4417,7 +4472,7 @@ fun TabletFilesApp(
                         if (found != null) {
                             pendingAppUpdate = found
                         } else {
-                            Toast.makeText(context, "FinManager sudah versi terbaru", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, s.upToDateToast, Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
@@ -5174,7 +5229,7 @@ fun WindowsCommandBar(
                 ) {
                     Icon(Icons.Rounded.SwapVert, "Sort", tint = if (!isHome) activeColor else disabledColor, modifier = Modifier.size(17.dp))
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text("Sort", fontSize = 12.sp, color = if (!isHome) activeColor else disabledColor)
+                    Text(LocalAppStrings.current.sort, fontSize = 12.sp, color = if (!isHome) activeColor else disabledColor)
                     Spacer(modifier = Modifier.width(2.dp))
                     Icon(Icons.Rounded.ExpandMore, null, tint = if (!isHome) activeColor.copy(alpha = 0.7f) else disabledColor, modifier = Modifier.size(15.dp))
                 }
@@ -5193,7 +5248,7 @@ fun WindowsCommandBar(
                     }
 
                     HorizontalDivider()
-                    Text("Kelompokkan menurut", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                    Text(LocalAppStrings.current.groupBy, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
                     GroupBy.values().forEach { g ->
                         DropdownMenuItem(
                             text = { Text(if (groupBy == g) "✓ ${g.label}" else g.label, fontSize = 13.sp, fontWeight = if (groupBy == g) FontWeight.SemiBold else FontWeight.Normal) },
@@ -5201,7 +5256,7 @@ fun WindowsCommandBar(
                         )
                     }
                     HorizontalDivider()
-                    Text("Urutan folder", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                    Text(LocalAppStrings.current.folderOrder, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
                     FoldersMode.values().forEach { m ->
                         DropdownMenuItem(
                             text = { Text(if (foldersMode == m) "✓ ${m.label}" else m.label, fontSize = 13.sp, fontWeight = if (foldersMode == m) FontWeight.SemiBold else FontWeight.Normal) },
@@ -5221,7 +5276,7 @@ fun WindowsCommandBar(
                 ) {
                     Icon(Icons.Rounded.FormatListBulleted, "View", tint = if (!isHome) activeColor else disabledColor, modifier = Modifier.size(17.dp))
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text("View", fontSize = 12.sp, color = if (!isHome) activeColor else disabledColor)
+                    Text(LocalAppStrings.current.view, fontSize = 12.sp, color = if (!isHome) activeColor else disabledColor)
                     Spacer(modifier = Modifier.width(2.dp))
                     Icon(Icons.Rounded.ExpandMore, null, tint = if (!isHome) activeColor.copy(alpha = 0.7f) else disabledColor, modifier = Modifier.size(15.dp))
                 }
@@ -5562,7 +5617,7 @@ fun DetailsPane(file: File?, cardBg: Color, borderColor: Color) {
 @Composable
 fun PreviewPane(file: File?, cardBg: Color, borderColor: Color, onEditText: (File) -> Unit) {
     Surface(color = cardBg, border = BorderStroke(1.dp, borderColor), modifier = Modifier.width(260.dp).fillMaxHeight()) {
-        if (file == null) Box(modifier = Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) { Text("Pilih 1 file untuk melihat pratinjau", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)) }
+        if (file == null) Box(modifier = Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) { Text(LocalAppStrings.current.selectFileToPreview, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)) }
         else {
             var previewBitmap by remember(file) { mutableStateOf<Bitmap?>(null) }
             var textPreview by remember(file) { mutableStateOf<String?>(null) }
@@ -6379,6 +6434,8 @@ fun SettingsDialog(
     onSetupOrChangePin: () -> Unit,
     onOpenVault: () -> Unit,
     onOpenSafBrowser: () -> Unit,
+    appLanguage: AppLanguage = AppLanguage.SYSTEM,
+    onAppLanguageChange: (AppLanguage) -> Unit = {},
     installedVersion: String = "1.0",
     isCheckingUpdate: Boolean = false,
     onCheckUpdates: () -> Unit = {},
@@ -6396,7 +6453,8 @@ fun SettingsDialog(
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     Row(modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Pengaturan", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        val s = LocalAppStrings.current
+                        Text(s.settings, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                         IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, contentDescription = "Tutup") }
                     }
                     HorizontalDivider()
@@ -6452,7 +6510,7 @@ fun SettingsDialog(
                             modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
                         )
 
-                        SettingsSectionTitle("Jendela dan integrasi sistem")
+                        SettingsSectionTitle(s.windowAndSystem)
                         SettingsSwitchRow("Terima file dari aplikasi lain", "Seret file dari aplikasi lain (mode split-screen / desktop) ke jendela ini untuk menyalinnya ke folder yang sedang dibuka", dragInEnabled, onDragInChange)
                         SettingsSwitchRow("Pintasan folder di launcher", "Tekan lama ikon aplikasi untuk membuka folder yang disematkan", dynamicShortcuts, onDynamicShortcutsChange)
                         Text(
@@ -6464,14 +6522,38 @@ fun SettingsDialog(
                             OutlinedButton(onClick = onPinFolderShortcut) { Text("Pasang pintasan folder ini", fontSize = 12.sp) }
                         }
 
-                        SettingsSectionTitle("Pembaruan aplikasi")
+                        SettingsSectionTitle(s.languageSection)
+                        Text(
+                            s.languageHint,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                            modifier = Modifier.padding(bottom = 6.dp)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(bottom = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AppLanguage.values().forEach { lang ->
+                                val selected = appLanguage == lang
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onAppLanguageChange(lang) },
+                                    label = { Text(lang.label, fontSize = 12.sp) }
+                                )
+                            }
+                        }
+
+                        SettingsSectionTitle(s.appUpdatesSection)
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                "Versi terpasang: v$installedVersion",
+                                "${s.installedVersionPrefix}$installedVersion",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
                             )
@@ -6479,11 +6561,45 @@ fun SettingsDialog(
                                 enabled = !isCheckingUpdate,
                                 onClick = onCheckUpdates
                             ) {
-                                Text(if (isCheckingUpdate) "Mengecek..." else "Cek Pembaruan", fontSize = 12.sp)
+                                Text(if (isCheckingUpdate) s.checkingUpdates else s.checkUpdates, fontSize = 12.sp)
                             }
                         }
 
-                        SettingsSectionTitle("Pintasan keyboard")
+                        SettingsSectionTitle(s.aboutSection)
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("FinManager v$installedVersion", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Desktop Explorer–style Android file manager • firdian nugraha", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    val ctx = LocalContext.current
+                                    OutlinedButton(onClick = {
+                                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/firdiannugraha-source/File-manager")))
+                                    }) {
+                                        Text(s.viewGitHub, fontSize = 12.sp)
+                                    }
+                                    OutlinedButton(onClick = {
+                                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/firdiannugraha-source/File-manager/blob/main/CHANGELOG.md")))
+                                    }) {
+                                        Text(s.viewChangelog, fontSize = 12.sp)
+                                    }
+                                    OutlinedButton(onClick = {
+                                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/firdiannugraha-source/File-manager/issues/new")))
+                                    }) {
+                                        Text(s.reportBug, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+
+                        SettingsSectionTitle(s.keyboardShortcuts)
                         Text(
                             "Ketuk kombinasi untuk mengubahnya. Esc (batalkan pilihan) bersifat tetap.",
                             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), modifier = Modifier.padding(bottom = 6.dp)
@@ -6538,11 +6654,12 @@ fun getFileIconAndTint(file: File): Pair<ImageVector, Color> {
 
 @Composable
 fun FileIconOrThumb(file: File, sizeDp: Int) {
+    val context = LocalContext.current
     var thumb by remember(file) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(file) {
         when {
-            isImageFile(file) -> thumb = loadThumbnail(file, sizeDp.coerceAtLeast(128) * 2)
-            isVideoFile(file) -> thumb = loadVideoThumbnail(file)
+            isImageFile(file) -> thumb = ThumbnailCache.loadCached(context, file, sizeDp.coerceAtLeast(128) * 2, isVideo = false)
+            isVideoFile(file) -> thumb = ThumbnailCache.loadCached(context, file, sizeDp.coerceAtLeast(128) * 2, isVideo = true)
         }
     }
     val tagId = LocalFileTags.current[file.absolutePath]

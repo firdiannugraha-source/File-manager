@@ -320,7 +320,7 @@ fun UpdateAvailableDialog(
                                     launchApkInstaller(context, apkFile)
                                     onDismiss()
                                 } catch (_: Exception) {
-                                    Toast.makeText(context, "Gagal membuka installer, membuka GitHub...", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, tr("Gagal membuka installer, membuka GitHub..."), Toast.LENGTH_SHORT).show()
                                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.releasePageUrl)))
                                 }
                             }.onFailure { err ->

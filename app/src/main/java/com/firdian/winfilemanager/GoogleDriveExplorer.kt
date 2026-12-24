@@ -524,7 +524,7 @@ fun GoogleDriveExplorerPane(
                         onClick = { folderStack = folderStack.dropLast(1) },
                         modifier = Modifier.size(30.dp)
                     ) {
-                        Icon(Icons.Rounded.ArrowBack, contentDescription = "Naik", modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.ArrowBack, contentDescription = tr("Naik"), modifier = Modifier.size(18.dp))
                     }
                     Spacer(modifier = Modifier.width(4.dp))
                 }
@@ -561,21 +561,21 @@ fun GoogleDriveExplorerPane(
                     )
                 }
                 IconButton(onClick = { reloadTick++ }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Refresh, contentDescription = tr("Refresh"), modifier = Modifier.size(18.dp))
                 }
                 IconButton(onClick = { newFolderName = ""; showNewFolderDialog = true }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Rounded.CreateNewFolder, contentDescription = "Folder Baru", modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.CreateNewFolder, contentDescription = tr("Folder Baru"), modifier = Modifier.size(18.dp))
                 }
                 IconButton(onClick = { isGridView = !isGridView }, modifier = Modifier.size(32.dp)) {
                     Icon(
                         if (isGridView) Icons.Rounded.ViewList else Icons.Rounded.GridView,
-                        contentDescription = "Ubah tampilan",
+                        contentDescription = tr("Ubah tampilan"),
                         modifier = Modifier.size(18.dp)
                     )
                 }
                 Box {
                     IconButton(onClick = { showOverflowMenu = true }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Rounded.MoreVert, contentDescription = "Menu lainnya", modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.MoreVert, contentDescription = tr("Menu lainnya"), modifier = Modifier.size(18.dp))
                     }
                     DropdownMenu(expanded = showOverflowMenu, onDismissRequest = { showOverflowMenu = false }) {
                         DropdownMenuItem(
@@ -591,9 +591,9 @@ fun GoogleDriveExplorerPane(
                                 showOverflowMenu = false
                                 val tok = accessToken
                                 if (tok == null) {
-                                    Toast.makeText(context, "Token belum siap", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, tr("Token belum siap"), Toast.LENGTH_SHORT).show()
                                 } else if (selectedLocalFile == null) {
-                                    Toast.makeText(context, "Pilih 1 file lokal di Storage dulu sebelum Upload", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, tr("Pilih 1 file lokal di Storage dulu sebelum Upload"), Toast.LENGTH_SHORT).show()
                                 } else {
                                     scope.launch {
                                         statusText = "Mengunggah ${selectedLocalFile.name}..."
@@ -747,7 +747,7 @@ fun GoogleDriveExplorerPane(
                                             onClick = { rowMenuItem = item },
                                             modifier = Modifier.size(24.dp)
                                         ) {
-                                            Icon(Icons.Rounded.MoreVert, contentDescription = "Opsi", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                                            Icon(Icons.Rounded.MoreVert, contentDescription = tr("Opsi"), modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
                                         }
                                         DropdownMenu(
                                             expanded = rowMenuItem?.id == item.id,

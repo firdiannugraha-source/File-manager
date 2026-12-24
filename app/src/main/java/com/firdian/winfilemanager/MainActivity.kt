@@ -2910,25 +2910,25 @@ fun TabletFilesApp(
     val inFolderNow = !activeTab.isHome && !activeTab.isRecycleBin
     val selNow = selectedFiles.toList()
     val paletteCommands = listOf(
-        PaletteCmd("Undo", hint(ShortcutAction.UNDO), undoStack.isNotEmpty()) { performUndo() },
-        PaletteCmd("Redo", hint(ShortcutAction.REDO), redoStack.isNotEmpty()) { performRedo() },
-        PaletteCmd("Salin path", hint(ShortcutAction.COPY_PATH), selNow.isNotEmpty()) { copyPathToClipboard(selNow, false) },
-        PaletteCmd("Salin path dengan tanda kutip", "", selNow.isNotEmpty()) { copyPathToClipboard(selNow, true) },
-        PaletteCmd("Pergi ke path...", hint(ShortcutAction.GO_TO_PATH)) { goToPathText = activeTab.dir.absolutePath; showGoToPath = true },
-        PaletteCmd("Hitung ukuran folder", "", inFolderNow) {
+        PaletteCmd(tr("Undo"), hint(ShortcutAction.UNDO), undoStack.isNotEmpty()) { performUndo() },
+        PaletteCmd(tr("Redo"), hint(ShortcutAction.REDO), redoStack.isNotEmpty()) { performRedo() },
+        PaletteCmd(tr("Salin path"), hint(ShortcutAction.COPY_PATH), selNow.isNotEmpty()) { copyPathToClipboard(selNow, false) },
+        PaletteCmd(tr("Salin path dengan tanda kutip"), "", selNow.isNotEmpty()) { copyPathToClipboard(selNow, true) },
+        PaletteCmd(tr("Pergi ke path..."), hint(ShortcutAction.GO_TO_PATH)) { goToPathText = activeTab.dir.absolutePath; showGoToPath = true },
+        PaletteCmd(tr("Hitung ukuran folder"), "", inFolderNow) {
             val dirs = selNow.filter { it.isDirectory }
             calculateFolderSizes(if (dirs.isNotEmpty()) dirs else displayedFiles.filter { it.isDirectory })
         },
-        PaletteCmd("Folder baru dari item terpilih", hint(ShortcutAction.FOLDER_FROM_SELECTION), inFolderNow && selNow.isNotEmpty()) { folderFromSelectionTargets = selNow; folderFromSelectionName = "Folder baru" },
-        PaletteCmd("Ratakan folder (flatten)", "", inFolderNow && selNow.size == 1 && selNow.first().isDirectory) { flattenTarget = selNow.first() },
-        PaletteCmd("Ekstrak pintar (smart)", hint(ShortcutAction.SMART_EXTRACT), selNow.size == 1 && isArchiveFile(selNow.first())) { extractSmart(selNow.first()) },
-        PaletteCmd("Kompres ke 7z", "", inFolderNow && selNow.isNotEmpty()) { compressSevenZip(selNow) },
-        PaletteCmd("Kompres dengan enkripsi / split...", "", inFolderNow && selNow.isNotEmpty()) {
+        PaletteCmd(tr("Folder baru dari item terpilih"), hint(ShortcutAction.FOLDER_FROM_SELECTION), inFolderNow && selNow.isNotEmpty()) { folderFromSelectionTargets = selNow; folderFromSelectionName = "Folder baru" },
+        PaletteCmd(tr("Ratakan folder (flatten)"), "", inFolderNow && selNow.size == 1 && selNow.first().isDirectory) { flattenTarget = selNow.first() },
+        PaletteCmd(tr("Ekstrak pintar (smart)"), hint(ShortcutAction.SMART_EXTRACT), selNow.size == 1 && isArchiveFile(selNow.first())) { extractSmart(selNow.first()) },
+        PaletteCmd(tr("Kompres ke 7z"), "", inFolderNow && selNow.isNotEmpty()) { compressSevenZip(selNow) },
+        PaletteCmd(tr("Kompres dengan enkripsi / split..."), "", inFolderNow && selNow.isNotEmpty()) {
             compressTargetFiles = selNow
             compressZipName = if (selNow.size == 1) selNow.first().nameWithoutExtension else "archive"
             showCompressDialog = true
         },
-        PaletteCmd("Akses Android/data & obb (SAF)", "") {
+        PaletteCmd(tr("Akses Android/data & obb (SAF)"), "") {
             safGrants = loadSafGrants(context)
             if (activeSafGrant == null) {
                 activeSafGrant = safGrants.firstOrNull()
@@ -2936,56 +2936,56 @@ fun TabletFilesApp(
             }
             showSafBrowserDialog = true
         },
-        PaletteCmd("Tampilkan item bertag", "", inFolderNow) { searchQuery = "tag:"; showSearchBarCompact = true },
-        PaletteCmd("Tag: beri tag pada item terpilih", "", selNow.isNotEmpty()) { tagTargets = selNow },
-        PaletteCmd("Tab: duplikat tab ini", "") { duplicateActiveTab() },
-        PaletteCmd("Tab: buka kembali tab yang ditutup", hint(ShortcutAction.REOPEN_TAB), closedTabs.isNotEmpty()) { reopenClosedTab() },
-        PaletteCmd("Tab: tutup tab lain", "", tabs.size > 1) { closeOtherTabs() },
-        PaletteCmd("Tab: tutup tab di sebelah kanan", "", tabs.indexOfFirst { it.id == activeTab.id } < tabs.size - 1) { closeTabsToRight() },
-        PaletteCmd("Pilih semua", hint(ShortcutAction.SELECT_ALL), inFolderNow) { selectedFiles = displayedFiles.toSet() },
-        PaletteCmd("Kosongkan pilihan", "Esc", selNow.isNotEmpty()) { selectedFiles = emptySet() },
-        PaletteCmd("Balik pilihan", "", inFolderNow) {
+        PaletteCmd(tr("Tampilkan item bertag"), "", inFolderNow) { searchQuery = "tag:"; showSearchBarCompact = true },
+        PaletteCmd(tr("Tag: beri tag pada item terpilih"), "", selNow.isNotEmpty()) { tagTargets = selNow },
+        PaletteCmd(tr("Tab: duplikat tab ini"), "") { duplicateActiveTab() },
+        PaletteCmd(tr("Tab: buka kembali tab yang ditutup"), hint(ShortcutAction.REOPEN_TAB), closedTabs.isNotEmpty()) { reopenClosedTab() },
+        PaletteCmd(tr("Tab: tutup tab lain"), "", tabs.size > 1) { closeOtherTabs() },
+        PaletteCmd(tr("Tab: tutup tab di sebelah kanan"), "", tabs.indexOfFirst { it.id == activeTab.id } < tabs.size - 1) { closeTabsToRight() },
+        PaletteCmd(tr("Pilih semua"), hint(ShortcutAction.SELECT_ALL), inFolderNow) { selectedFiles = displayedFiles.toSet() },
+        PaletteCmd(tr("Kosongkan pilihan"), "Esc", selNow.isNotEmpty()) { selectedFiles = emptySet() },
+        PaletteCmd(tr("Balik pilihan"), "", inFolderNow) {
             val cur = selectedFiles.map { it.absolutePath }.toSet()
             selectedFiles = displayedFiles.filter { it.absolutePath !in cur }.toSet()
         },
-        PaletteCmd("Refresh", hint(ShortcutAction.REFRESH)) { refreshTrigger++ },
-        PaletteCmd("Panel pratinjau", hint(ShortcutAction.TOGGLE_PREVIEW), inFolderNow) { showPreviewPane = !showPreviewPane; if (showPreviewPane) showDetailsPane = false },
-        PaletteCmd("Panel detail", "", inFolderNow) { showDetailsPane = !showDetailsPane; if (showDetailsPane) showPreviewPane = false },
-        PaletteCmd("Split pane", "") { splitViewEnabled = !splitViewEnabled },
-        PaletteCmd("Tampilkan item tersembunyi", "") { showHiddenItems = !showHiddenItems },
-        PaletteCmd("Analisis penyimpanan", "") { startStorageAnalysis() },
-        PaletteCmd("Pengaturan", hint(ShortcutAction.SETTINGS)) { showSettings = true },
-        PaletteCmd("Jendela baru", hint(ShortcutAction.NEW_WINDOW)) { openNewWindow(null) },
-        PaletteCmd("Buka folder terpilih di jendela baru", "", selNow.size == 1 && selNow.first().isDirectory) { openNewWindow(selNow.first()) },
-        PaletteCmd("Pasang pintasan folder ini ke layar utama", "", inFolderNow) { pinFolderShortcut(activeTab.dir) },
-        PaletteCmd("Properti item terpilih", hint(ShortcutAction.PROPERTIES), selNow.size == 1) { propertiesTarget = selNow.first() },
-        PaletteCmd("Jadikan wallpaper", "", selNow.size == 1 && isImageFile(selNow.first())) { setAsWallpaper(selNow.first(), false) },
-        PaletteCmd("Jadikan layar kunci", "", selNow.size == 1 && isImageFile(selNow.first())) { setAsWallpaper(selNow.first(), true) }
-    ) + GroupBy.values().map { g -> PaletteCmd("Kelompokkan: ${tr(g.label)}", "", inFolderNow) { groupBy = g } } +
-        FoldersMode.values().map { m -> PaletteCmd("Urutan folder: ${tr(m.label)}", "", inFolderNow) { foldersMode = m } }
+        PaletteCmd(tr("Refresh"), hint(ShortcutAction.REFRESH)) { refreshTrigger++ },
+        PaletteCmd(tr("Panel pratinjau"), hint(ShortcutAction.TOGGLE_PREVIEW), inFolderNow) { showPreviewPane = !showPreviewPane; if (showPreviewPane) showDetailsPane = false },
+        PaletteCmd(tr("Panel detail"), "", inFolderNow) { showDetailsPane = !showDetailsPane; if (showDetailsPane) showPreviewPane = false },
+        PaletteCmd(tr("Split pane"), "") { splitViewEnabled = !splitViewEnabled },
+        PaletteCmd(tr("Tampilkan item tersembunyi"), "") { showHiddenItems = !showHiddenItems },
+        PaletteCmd(tr("Analisis penyimpanan"), "") { startStorageAnalysis() },
+        PaletteCmd(tr("Pengaturan"), hint(ShortcutAction.SETTINGS)) { showSettings = true },
+        PaletteCmd(tr("Jendela baru"), hint(ShortcutAction.NEW_WINDOW)) { openNewWindow(null) },
+        PaletteCmd(tr("Buka folder terpilih di jendela baru"), "", selNow.size == 1 && selNow.first().isDirectory) { openNewWindow(selNow.first()) },
+        PaletteCmd(tr("Pasang pintasan folder ini ke layar utama"), "", inFolderNow) { pinFolderShortcut(activeTab.dir) },
+        PaletteCmd(tr("Properti item terpilih"), hint(ShortcutAction.PROPERTIES), selNow.size == 1) { propertiesTarget = selNow.first() },
+        PaletteCmd(tr("Jadikan wallpaper"), "", selNow.size == 1 && isImageFile(selNow.first())) { setAsWallpaper(selNow.first(), false) },
+        PaletteCmd(tr("Jadikan layar kunci"), "", selNow.size == 1 && isImageFile(selNow.first())) { setAsWallpaper(selNow.first(), true) }
+    ) + GroupBy.values().map { g -> PaletteCmd("${tr("Kelompokkan")}: ${tr(g.label)}", "", inFolderNow) { groupBy = g } } +
+        FoldersMode.values().map { m -> PaletteCmd("${tr("Urutan folder")}: ${tr(m.label)}", "", inFolderNow) { foldersMode = m } }
 
     // Aksi tambahan untuk menu konteks item (dibaca FileContextDropdown lewat CompositionLocal)
     val fileActionsProvider: (File) -> List<Pair<String, () -> Unit>> = { f ->
         val targets = if (selectedFiles.size > 1 && selectedFiles.any { it.absolutePath == f.absolutePath }) selectedFiles.toList() else listOf(f)
         val list = mutableListOf<Pair<String, () -> Unit>>()
-        list.add("Tag..." to { tagTargets = targets })
-        list.add("Salin path" to { copyPathToClipboard(targets, false) })
-        list.add("Salin path (dengan kutip)" to { copyPathToClipboard(targets, true) })
+        list.add(tr("Tag...") to { tagTargets = targets })
+        list.add(tr("Salin path") to { copyPathToClipboard(targets, false) })
+        list.add(tr("Salin path (dengan kutip)") to { copyPathToClipboard(targets, true) })
         if (f.isDirectory) {
-            list.add("Buka di tab baru" to { openFolderInNewTab(f) })
-            list.add("Buka di panel lain" to { openFolderInOtherPane(f) })
-            list.add("Buka di jendela baru" to { openNewWindow(f) })
-            list.add("Pasang pintasan ke layar utama" to { pinFolderShortcut(f) })
-            list.add("Hitung ukuran folder" to { calculateFolderSizes(targets.filter { it.isDirectory }) })
-            if (clipboard != null) list.add("Tempel ke dalam folder ini" to { pasteIntoFolder(f) })
-            list.add("Ratakan folder (flatten)" to { flattenTarget = f })
+            list.add(tr("Buka di tab baru") to { openFolderInNewTab(f) })
+            list.add(tr("Buka di panel lain") to { openFolderInOtherPane(f) })
+            list.add(tr("Buka di jendela baru") to { openNewWindow(f) })
+            list.add(tr("Pasang pintasan ke layar utama") to { pinFolderShortcut(f) })
+            list.add(tr("Hitung ukuran folder") to { calculateFolderSizes(targets.filter { it.isDirectory }) })
+            if (clipboard != null) list.add(tr("Tempel ke dalam folder ini") to { pasteIntoFolder(f) })
+            list.add(tr("Ratakan folder (flatten)") to { flattenTarget = f })
         }
-        list.add("Folder baru dari item terpilih" to { folderFromSelectionTargets = targets; folderFromSelectionName = "Folder baru" })
-        if (isArchiveFile(f)) list.add("Ekstrak pintar" to { extractSmart(f) })
-        list.add("Kompres ke 7z" to { compressSevenZip(targets) })
+        list.add(tr("Folder baru dari item terpilih") to { folderFromSelectionTargets = targets; folderFromSelectionName = "Folder baru" })
+        if (isArchiveFile(f)) list.add(tr("Ekstrak pintar") to { extractSmart(f) })
+        list.add(tr("Kompres ke 7z") to { compressSevenZip(targets) })
         if (isImageFile(f)) {
-            list.add("Jadikan wallpaper" to { setAsWallpaper(f, false) })
-            list.add("Jadikan layar kunci" to { setAsWallpaper(f, true) })
+            list.add(tr("Jadikan wallpaper") to { setAsWallpaper(f, false) })
+            list.add(tr("Jadikan layar kunci") to { setAsWallpaper(f, true) })
         }
         list
     }
@@ -3687,7 +3687,7 @@ fun TabletFilesApp(
                                                     modifier = Modifier.fillMaxWidth()
                                                 ) {
                                                     Text(
-                                                        "Belum ada item di Favorites. Pilih \"Add to Favorites\" dari menu item untuk menyematkannya di sini.",
+                                                        tr("Belum ada item di Favorites. Pilih \"Add to Favorites\" dari menu item untuk menyematkannya di sini."),
                                                         fontSize = 12.sp,
                                                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
                                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
@@ -4111,7 +4111,7 @@ fun TabletFilesApp(
                     modifier = Modifier.verticalScroll(rememberScrollState())
                 ) {
                     Text(
-                        "Terima kasih sudah menggunakan FinManager! Dukungan sukarela lewat QRIS di bawah sangat membantu pengembangan aplikasi ini.",
+                        tr("Terima kasih sudah menggunakan FinManager! Dukungan sukarela lewat QRIS di bawah sangat membantu pengembangan aplikasi ini."),
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
                     )
@@ -5543,7 +5543,7 @@ fun WindowsCommandBar(
         val rightDetailsActive = showDetailsPane && !isHome && !isRecycleBin
         val isRightPaneActive = rightPreviewActive || rightDetailsActive
         val rightIcon = if (rightPreviewActive) Icons.Rounded.Preview else Icons.Rounded.VerticalSplit
-        val rightLabel = if (rightPreviewActive) "Preview" else "Details"
+        val rightLabel = if (rightPreviewActive) tr("Preview") else tr("Details")
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
@@ -6493,8 +6493,8 @@ fun SettingsDialog(
                         SettingsSwitchRow(s.setShowHidden, s.setShowHiddenDesc, showHiddenItems, onShowHiddenChange)
                         SettingsSwitchRow(s.setShowExt, null, showFileExtensions, onShowExtensionsChange)
                         SettingsSwitchRow(s.setShowCheckboxes, s.setShowCheckboxesDesc, showItemCheckboxes, onShowCheckboxesChange)
-                        SettingsChoiceRow(s.groupBy, GroupBy.values().map { it.label to it }, groupBy, onGroupByChange)
-                        SettingsChoiceRow(s.folderOrder, FoldersMode.values().map { it.label to it }, foldersMode, onFoldersModeChange)
+                        SettingsChoiceRow(s.groupBy, GroupBy.values().map { tr(it.label) to it }, groupBy, onGroupByChange)
+                        SettingsChoiceRow(s.folderOrder, FoldersMode.values().map { tr(it.label) to it }, foldersMode, onFoldersModeChange)
 
                         SettingsSectionTitle(s.setBehavior)
                         SettingsSwitchRow(s.setConfirmDelete, s.setConfirmDeleteDesc, confirmDelete, onConfirmDeleteChange)
@@ -6630,13 +6630,13 @@ fun SettingsDialog(
 
                         SettingsSectionTitle(s.keyboardShortcuts)
                         Text(
-                            "Ketuk kombinasi untuk mengubahnya. Esc (batalkan pilihan) bersifat tetap.",
+                            tr("Ketuk kombinasi untuk mengubahnya. Esc (batalkan pilihan) bersifat tetap."),
                             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), modifier = Modifier.padding(bottom = 6.dp)
                         )
                         ShortcutAction.values().forEach { a ->
                             val current = bindings[a] ?: a.default
                             Row(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(a.label, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                Text(tr(a.label), fontSize = 13.sp, modifier = Modifier.weight(1f))
                                 if (current != a.default) TextButton(onClick = { onResetBinding(a) }) { Text(tr("Reset"), fontSize = 11.sp) }
                                 Surface(
                                     shape = RoundedCornerShape(6.dp),

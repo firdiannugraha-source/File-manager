@@ -69,10 +69,57 @@ jobs:
           name: FinManager-APK
           path: app/build/outputs/apk/release/${{ env.APK_NAME }}
 
-      - name: Publish to GitHub Releases
+      - name: Extract Release Notes from CHANGELOG.md
         if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          python3 .github/scripts/sync_changelog.py \
+            --extract-release "${GITHUB_REF_NAME}" \
+            --output release_notes.md
+          if [ -s release_notes.md ]; then
+            echo "HAS_NOTES=true" >> "$GITHUB_ENV"
+          else
+            echo "HAS_NOTES=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Publish to GitHub Releases
+        if: startsWith(github.ref, 'refs/tags/v') && env.HAS_NOTES == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: FinManager ${{ github.ref_name }}
+          files: app/build/outputs/apk/release/${{ env.APK_NAME }}
+          body_path: release_notes.md
+          generate_release_notes: true
+
+      - name: Publish to GitHub Releases (fallback auto notes)
+        if: startsWith(github.ref, 'refs/tags/v') && env.HAS_NOTES != 'true'
         uses: softprops/action-gh-release@v2
         with:
           name: FinManager ${{ github.ref_name }}
           files: app/build/outputs/apk/release/${{ env.APK_NAME }}
           generate_release_notes: true
+
+  sync-readme:
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Sync README from CHANGELOG.md
+        run: python3 .github/scripts/sync_changelog.py --update-readme
+
+      - name: Commit & push updated README.md
+        run: |
+          if git diff --quiet README.md; then
+            echo "README.md sudah sinkron dengan CHANGELOG.md."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md
+          git commit -m "docs: sync README changelog from CHANGELOG.md [skip ci]"
+          git pull --rebase origin "${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"

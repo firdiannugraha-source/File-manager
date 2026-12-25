@@ -194,13 +194,15 @@ To optionally sign your APK with a personal keystore, add these GitHub Repositor
 
 ## Recent Bugfixes
 
-Highlights from [CHANGELOG.md](CHANGELOG.md):
+Highlights from [CHANGELOG.md](CHANGELOG.md) *(otomatis diperbarui oleh GitHub Actions)*:
 
-- **v1.1.5:**
-- **v1.1.4:** Perbaikan warna font & ikon *dark mode* di seluruh aplikasi, sinkronisasi `versionName` otomatis dengan tag rilis GitHub, dan changelog otomatis di Releases serta popup update.
-- **v1.1.3:** Fitur cek & popup pembaruan otomatis dari GitHub Releases + tombol *Cek Pembaruan* di Settings.
-- **v1.1.2:** Sidebar baru (`Quick access` bintang kuning, `Recycle Bin` di dalam Quick access, logo resmi Google Drive, `This device` dengan bar sisa storage, `Network`), serta tombol `Donate` QRIS.
-- **v1.1.0:** Google Drive Explorer langsung di dalam aplikasi (REST API v3), deteksi USB OTG otomatis, dan perbaikan drag & drop lintas aplikasi.
+<!-- CHANGELOG:START -->
+- **v1.1.5:** Multi-Bahasa Menyeluruh (ID / EN / 日本語 / 中文), Fix ImageViewer Loading Terus-menerus, Cache Thumbnail (RAM + Disk), Info Penyimpanan & Tombol Eject, Kartu About & Report Bug.
+- **v1.1.4:** Fix Dark Mode Font Global, Fix Auto-Update Version Sync, Changelog Otomatis.
+- **v1.1.3:** Perbaikan Dark Mode Sidebar, Auto-Updater.
+- **v1.1.2:** Sidebar Baru, Donate QRIS.
+- **v1.1.0:** Google Drive Inline Explorer, Perbaikan USB OTG, Drag & Drop, & Mouse.
+<!-- CHANGELOG:END -->
 
 
 ---

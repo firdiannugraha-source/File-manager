@@ -11,3 +11,10 @@
 # Google Sign-In / Drive API
 -keep class com.google.android.gms.auth.** { *; }
 -keep class com.google.android.gms.common.** { *; }
+
+# SMB Client (jcifs-ng & BouncyCastle)
+-keep class jcifs.** { *; }
+-keep class org.bouncycastle.** { *; }
+-dontwarn jcifs.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.slf4j.**

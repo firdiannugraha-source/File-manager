@@ -1513,6 +1513,9 @@ fun TabletFilesApp(
     var favoritePaths by remember { mutableStateOf(loadStringListPref(context, KEY_FAVORITE_PATHS)) }
     var recentFolderPaths by remember { mutableStateOf(loadStringListPref(context, KEY_RECENT_FOLDERS)) }
     var networkServers by remember { mutableStateOf(loadNetworkServers(context)) }
+    var smbServers by remember { mutableStateOf(loadSmbServers(context)) }
+    var activeSmbServer by remember { mutableStateOf<SmbServerConfig?>(null) }
+    var editingSmbServer by remember { mutableStateOf<SmbServerConfig?>(null) }
     var expandedSidebarPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
     var trashEntries by remember { mutableStateOf(loadTrashEntries(context)) }
 
@@ -1526,6 +1529,7 @@ fun TabletFilesApp(
     var textEditorTarget by remember { mutableStateOf<File?>(null) }
     var textEditorContent by remember { mutableStateOf("") }
     var isLoadingTextEditor by remember { mutableStateOf(false) }
+    var textEditorStartInEdit by remember { mutableStateOf(false) }
     // Peta salinan cache -> URI asli (file yang dibuka dari aplikasi lain) supaya Save bisa menulis balik.
     val externalSources = remember { mutableMapOf<String, Uri>() }
 
@@ -1710,7 +1714,7 @@ fun TabletFilesApp(
         lastClickedFile = file
     }
 
-    fun openTextEditor(file: File) {
+    fun openTextEditor(file: File, startInEditMode: Boolean = true) {
         focusManager.clearFocus()
         if (file.length() > MAX_EDITABLE_BYTES) {
             Toast.makeText(context, tr("File terlalu besar untuk editor bawaan, dibuka dengan aplikasi lain"), Toast.LENGTH_SHORT).show()
@@ -1718,6 +1722,7 @@ fun TabletFilesApp(
             return
         }
         textEditorContent = ""
+        textEditorStartInEdit = startInEditMode
         textEditorTarget = file
         isLoadingTextEditor = true
         scope.launch {
@@ -1767,6 +1772,7 @@ fun TabletFilesApp(
 
     fun navigateTo(isHome: Boolean, dir: File, isRecycleBin: Boolean = false, recordHistory: Boolean = true, isThisDevice: Boolean = false) {
         showCloudDriveDialog = false
+        activeSmbServer = null
         focusManager.clearFocus()
         if (!isHome && !isRecycleBin && !isThisDevice) recordRecentFolder(dir)
         tabs = tabs.map { tab ->
@@ -1793,6 +1799,11 @@ fun TabletFilesApp(
 
     fun goBack() {
         focusManager.clearFocus()
+        if (activeSmbServer != null || showCloudDriveDialog) {
+            activeSmbServer = null
+            showCloudDriveDialog = false
+            return
+        }
         if (activeTab.isRecycleBin || activeTab.isThisDevice) {
             navigateTo(isHome = true, dir = rootDir, isRecycleBin = false, recordHistory = false, isThisDevice = false)
             return
@@ -2283,7 +2294,7 @@ fun TabletFilesApp(
             isImageFile(file) -> openImageViewer(file, listContext)
             isAudioFile(file) -> audioPlayerTarget = file
             isVideoFile(file) -> videoPlayerTarget = file
-            isTextFile(file) -> openTextEditor(file)
+            isTextFile(file) -> openTextEditor(file, startInEditMode = false)
             else -> openFile(context, file)
         }
     }
@@ -2353,10 +2364,11 @@ fun TabletFilesApp(
 
     @Composable
     fun SidebarContent(onItemSelected: () -> Unit = {}) {
+        val isVirtualPaneOpen = showCloudDriveDialog || activeSmbServer != null
         Surface(color = sidebarBg, contentColor = MaterialTheme.colorScheme.onSurface, modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 12.dp)) {
             // 1. Quick access (bintang kuning, menggantikan Home & tanpa label Pinned)
-            SidebarRow(s.quickAccess, Icons.Rounded.Star, Color(0xFFFFC107), !showCloudDriveDialog && activeTab.isHome && !activeTab.isThisDevice, false, false, cardBg) {
+            SidebarRow(s.quickAccess, Icons.Rounded.Star, Color(0xFFFFC107), !isVirtualPaneOpen && activeTab.isHome && !activeTab.isThisDevice, false, false, cardBg) {
                 navigateTo(isHome = true, dir = rootDir, isRecycleBin = false, isThisDevice = false)
                 onItemSelected()
             }
@@ -2365,7 +2377,7 @@ fun TabletFilesApp(
 
             // Folder yang disematkan langsung di bawah Quick access
             pinnedItems.forEach { item ->
-                val isSelected = !showCloudDriveDialog && !activeTab.isHome && !activeTab.isRecycleBin && !activeTab.isThisDevice && activeTab.dir.absolutePath == item.dir.absolutePath
+                val isSelected = !isVirtualPaneOpen && !activeTab.isHome && !activeTab.isRecycleBin && !activeTab.isThisDevice && activeTab.dir.absolutePath == item.dir.absolutePath
                 val isExpanded = item.dir.absolutePath in expandedSidebarPaths
                 val isDropHovered = hoveredDropFolder?.absolutePath == item.dir.absolutePath
                 Column {
@@ -2385,7 +2397,7 @@ fun TabletFilesApp(
                             item.dir.listFiles()?.filter { it.isDirectory && it.absolutePath != recycleBinDir.absolutePath && (showHiddenItems || !it.name.startsWith(".")) }?.sortedBy { it.name.lowercase() }?.take(12) ?: emptyList()
                         }
                         subDirs.forEach { sub ->
-                            val subSelected = !showCloudDriveDialog && !activeTab.isHome && !activeTab.isRecycleBin && !activeTab.isThisDevice && activeTab.dir.absolutePath == sub.absolutePath
+                            val subSelected = !isVirtualPaneOpen && !activeTab.isHome && !activeTab.isRecycleBin && !activeTab.isThisDevice && activeTab.dir.absolutePath == sub.absolutePath
                             val subDropHovered = hoveredDropFolder?.absolutePath == sub.absolutePath
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(start = 26.dp).onGloballyPositioned { coords -> dropTargetBounds[sub] = coords.boundsInRoot() }.clip(RoundedCornerShape(6.dp))
@@ -2408,7 +2420,7 @@ fun TabletFilesApp(
                     if (trashEntries.isNotEmpty()) "${s.recycleBin} (${trashEntries.size})" else s.recycleBin,
                     Icons.Rounded.DeleteOutline,
                     Color(0xFFE53935),
-                    !showCloudDriveDialog && activeTab.isRecycleBin,
+                    !isVirtualPaneOpen && activeTab.isRecycleBin,
                     false,
                     true,
                     cardBg
@@ -2427,6 +2439,7 @@ fun TabletFilesApp(
                     .clip(RoundedCornerShape(6.dp))
                     .background(if (showCloudDriveDialog) cardBg else Color.Transparent)
                     .clickable {
+                        activeSmbServer = null
                         showCloudDriveDialog = true
                         onItemSelected()
                     }
@@ -2457,7 +2470,7 @@ fun TabletFilesApp(
                 s.thisDevice,
                 Icons.Rounded.Computer,
                 accentBlue,
-                !showCloudDriveDialog && activeTab.isThisDevice,
+                !isVirtualPaneOpen && activeTab.isThisDevice,
                 false,
                 false,
                 cardBg
@@ -2468,7 +2481,7 @@ fun TabletFilesApp(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            // 4. Network (dengan tombol + untuk menambah server)
+            // 4. Network (SMB2/SMB3 Share & HTTP Server)
             Row(
                 modifier = Modifier.fillMaxWidth().padding(start = 8.dp, top = 4.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2479,8 +2492,25 @@ fun TabletFilesApp(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(s.network, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                IconButton(onClick = { showAddServerDialog = true }, modifier = Modifier.size(22.dp)) {
+                IconButton(onClick = { editingSmbServer = null; showAddServerDialog = true }, modifier = Modifier.size(22.dp)) {
                     Icon(Icons.Rounded.Add, contentDescription = tr("Add Server"), tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f), modifier = Modifier.size(15.dp))
+                }
+            }
+            smbServers.forEach { smb ->
+                Box(modifier = Modifier.fillMaxWidth().padding(start = 16.dp)) {
+                    SidebarRow(
+                        smb.name,
+                        Icons.Rounded.Dns,
+                        Color(0xFF00897B),
+                        activeSmbServer?.id == smb.id,
+                        false,
+                        false,
+                        cardBg
+                    ) {
+                        showCloudDriveDialog = false
+                        activeSmbServer = smb
+                        onItemSelected()
+                    }
                 }
             }
             networkServers.forEach { srv ->
@@ -3121,21 +3151,27 @@ fun TabletFilesApp(
                 Surface(color = cardBg, border = BorderStroke(1.dp, borderColor), modifier = Modifier.fillMaxWidth()) {
                     Column {
                         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { goBack() }, enabled = !activeTab.isHome, modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.ArrowBack, contentDescription = tr("Back"), modifier = Modifier.size(17.dp)) }
+                            IconButton(onClick = { goBack() }, enabled = !activeTab.isHome || showCloudDriveDialog || activeSmbServer != null, modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.ArrowBack, contentDescription = tr("Back"), modifier = Modifier.size(17.dp)) }
                             if (!isCompact) {
                                 IconButton(onClick = { goForward() }, enabled = activeTab.forwardStack.isNotEmpty(), modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.ArrowForward, contentDescription = tr("Forward"), modifier = Modifier.size(17.dp)) }
-                                IconButton(onClick = { goUp() }, enabled = !activeTab.isHome && !activeTab.isRecycleBin && !activeTab.isThisDevice && activeTab.dir.absolutePath != rootDir.absolutePath, modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.ArrowUpward, contentDescription = tr("Up"), modifier = Modifier.size(17.dp)) }
+                                IconButton(onClick = { goUp() }, enabled = !showCloudDriveDialog && activeSmbServer == null && !activeTab.isHome && !activeTab.isRecycleBin && !activeTab.isThisDevice && activeTab.dir.absolutePath != rootDir.absolutePath, modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.ArrowUpward, contentDescription = tr("Up"), modifier = Modifier.size(17.dp)) }
                                 IconButton(onClick = { focusManager.clearFocus(); refreshTrigger++ }, modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.Refresh, contentDescription = tr("Refresh"), modifier = Modifier.size(17.dp)) }
                             }
                             Spacer(modifier = Modifier.width(4.dp))
                             Surface(color = windowBg, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, borderColor), modifier = Modifier.weight(1f).height(34.dp)) {
                                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    if (activeTab.isThisDevice && !showCloudDriveDialog) {
+                                    if (activeTab.isThisDevice && !showCloudDriveDialog && activeSmbServer == null) {
                                         BreadcrumbChip(s.thisDevice) { navigateTo(false, rootDir, false, isThisDevice = true) }
                                     } else {
                                         BreadcrumbChip(s.quickAccess) { navigateTo(true, rootDir, false) }
                                     }
                                     if (showCloudDriveDialog) { Text(" › ", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)); BreadcrumbChip(s.googleDrive) {} }
+                                    else if (activeSmbServer != null) {
+                                        Text(" › ", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
+                                        BreadcrumbChip(s.network) {}
+                                        Text(" › ", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
+                                        BreadcrumbChip(activeSmbServer!!.name) {}
+                                    }
                                     else if (activeTab.isRecycleBin) { Text(" › ", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)); BreadcrumbChip(s.recycleBin) {} }
                                     else if (!activeTab.isHome && !activeTab.isThisDevice) {
                                         Text(" › ", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
@@ -3496,6 +3532,29 @@ fun TabletFilesApp(
                                         onRequestConsent = onRequestGoogleDriveConsent,
                                         onSignedOut = onGoogleDriveSignedOut,
                                         onDownloaded = { refreshTrigger++ }
+                                    )
+                                } else if (activeSmbServer != null) {
+                                    val smbTargetDir = if (!activeTab.isHome && !activeTab.isRecycleBin && !activeTab.isThisDevice && activeTab.dir.isDirectory && activeTab.dir.canWrite()) {
+                                        activeTab.dir
+                                    } else {
+                                        File(rootDir, "Download").apply { mkdirs() }
+                                    }
+                                    SmbExplorerPane(
+                                        server = activeSmbServer!!,
+                                        localTargetDir = smbTargetDir,
+                                        selectedLocalFiles = selectedFiles.toList(),
+                                        cardBg = cardBg,
+                                        borderColor = borderColor,
+                                        accentBlue = accentBlue,
+                                        onOpenLocalCachedFile = { cachedFile -> openFileSmart(cachedFile, listOf(cachedFile)) },
+                                        onDownloadedToLocal = { refreshTrigger++ },
+                                        onEditServerConfig = { srvToEdit -> editingSmbServer = srvToEdit },
+                                        onDeleteServerConfig = { srvToDel ->
+                                            smbServers = smbServers.filter { it.id != srvToDel.id }
+                                            saveSmbServers(context, smbServers)
+                                            if (activeSmbServer?.id == srvToDel.id) activeSmbServer = null
+                                        },
+                                        onClosePane = { activeSmbServer = null }
                                     )
                                 } else if (activeTab.isThisDevice) {
                                     Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(if (isCompact) 14.dp else 20.dp)) {
@@ -3993,11 +4052,11 @@ fun TabletFilesApp(
                         }
                     }
 
-                    if (!isCompact && !activeTab.isHome && !activeTab.isRecycleBin) {
+                    if (!isCompact && !showCloudDriveDialog && activeSmbServer == null && !activeTab.isHome && !activeTab.isRecycleBin) {
                         if (showDetailsPane) {
                             DetailsPane(selectedFiles.singleOrNull(), cardBg, borderColor)
                         } else if (showPreviewPane) {
-                            PreviewPane(selectedFiles.singleOrNull(), cardBg, borderColor) { openTextEditor(it) }
+                            PreviewPane(selectedFiles.singleOrNull(), cardBg, borderColor) { openTextEditor(it, startInEditMode = false) }
                         }
                     }
                 }
@@ -4026,29 +4085,34 @@ fun TabletFilesApp(
     }
     }
 
-    if (showAddServerDialog) {
-        var name by remember { mutableStateOf("") }
-        var url by remember { mutableStateOf("http://") }
-        AlertDialog(
-            onDismissRequest = { showAddServerDialog = false },
-            title = { Text(tr("Tambah Server Jaringan")) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(tr("Nama Server")) }, singleLine = true)
-                    OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text(tr("URL File / HTTP / FTP")) }, singleLine = true)
+    if (showAddServerDialog || editingSmbServer != null) {
+        AddOrEditNetworkServerDialog(
+            editingSmb = editingSmbServer,
+            accentBlue = accentBlue,
+            onDismiss = {
+                showAddServerDialog = false
+                editingSmbServer = null
+            },
+            onSaveSmb = { savedConfig ->
+                val exists = smbServers.any { it.id == savedConfig.id }
+                smbServers = if (exists) {
+                    smbServers.map { if (it.id == savedConfig.id) savedConfig else it }
+                } else {
+                    smbServers + savedConfig
                 }
+                saveSmbServers(context, smbServers)
+                showAddServerDialog = false
+                editingSmbServer = null
+                showCloudDriveDialog = false
+                activeSmbServer = savedConfig
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (url.isNotBlank()) {
-                        val srv = NetworkServer(System.currentTimeMillis().toString(), name.ifBlank { url }, url.trim())
-                        networkServers = networkServers + srv
-                        saveNetworkServers(context, networkServers)
-                        showAddServerDialog = false
-                    }
-                }) { Text(tr("Simpan")) }
-            },
-            dismissButton = { TextButton(onClick = { showAddServerDialog = false }) { Text(tr("Batal")) } }
+            onSaveHttp = { name, url ->
+                val srv = NetworkServer(System.currentTimeMillis().toString(), name, url)
+                networkServers = networkServers + srv
+                saveNetworkServers(context, networkServers)
+                showAddServerDialog = false
+                editingSmbServer = null
+            }
         )
     }
 
@@ -4292,20 +4356,46 @@ fun TabletFilesApp(
     }
 
     textEditorTarget?.let { targetFile ->
-        Dialog(onDismissRequest = { textEditorTarget = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Surface(modifier = Modifier.fillMaxSize().padding(18.dp), shape = RoundedCornerShape(12.dp), color = cardBg) {
-                Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(targetFile.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { textEditorTarget = null }) { Text(tr("Batal")) }
-                        Button(enabled = !isLoadingTextEditor, onClick = { scope.launch { val content = textEditorContent; val ok = withContext(Dispatchers.IO) { try { targetFile.writeText(content); true } catch (_: Exception) { false } }; var note = ""; if (ok) { val src = externalSources[targetFile.absolutePath]; if (src != null) { val wrote = withContext(Dispatchers.IO) { try { context.contentResolver.openOutputStream(src, "wt")?.use { it.write(content.toByteArray()); true } ?: false } catch (_: Exception) { false } }; if (!wrote) note = " (hanya salinan lokal, file asli tidak bisa ditulis)" } }; Toast.makeText(context, if (ok) "File disimpan$note" else "Gagal menyimpan", Toast.LENGTH_SHORT).show(); if (ok) { refreshTrigger++; textEditorTarget = null } } }) { Text(tr("Save")) }
+        CodeEditorDialog(
+            fileName = targetFile.name,
+            initialContent = textEditorContent,
+            isLoading = isLoadingTextEditor,
+            cardBg = cardBg,
+            borderColor = borderColor,
+            accentBlue = accentBlue,
+            startInEditMode = textEditorStartInEdit,
+            onDismiss = { textEditorTarget = null },
+            onSave = { content ->
+                val ok = withContext(Dispatchers.IO) {
+                    try {
+                        targetFile.writeText(content)
+                        true
+                    } catch (_: Exception) {
+                        false
                     }
-                    HorizontalDivider(color = borderColor, modifier = Modifier.padding(vertical = 6.dp))
-                    if (isLoadingTextEditor) Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                    else OutlinedTextField(value = textEditorContent, onValueChange = { textEditorContent = it }, textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp), modifier = Modifier.weight(1f).fillMaxWidth())
                 }
+                var note = ""
+                if (ok) {
+                    textEditorContent = content
+                    val src = externalSources[targetFile.absolutePath]
+                    if (src != null) {
+                        val wrote = withContext(Dispatchers.IO) {
+                            try {
+                                context.contentResolver.openOutputStream(src, "wt")?.use {
+                                    it.write(content.toByteArray())
+                                    true
+                                } ?: false
+                            } catch (_: Exception) {
+                                false
+                            }
+                        }
+                        if (!wrote) note = " (hanya salinan lokal, file asli tidak bisa ditulis)"
+                    }
+                    refreshTrigger++
+                }
+                ok to (if (ok) "File disimpan$note" else "Gagal menyimpan")
             }
-        }
+        )
     }
 
     if (showStorageAnalysis) {
@@ -5645,22 +5735,23 @@ fun DetailsPane(file: File?, cardBg: Color, borderColor: Color) {
 
 @Composable
 fun PreviewPane(file: File?, cardBg: Color, borderColor: Color, onEditText: (File) -> Unit) {
-    Surface(color = cardBg, border = BorderStroke(1.dp, borderColor), modifier = Modifier.width(260.dp).fillMaxHeight()) {
+    Surface(color = cardBg, border = BorderStroke(1.dp, borderColor), modifier = Modifier.width(305.dp).fillMaxHeight()) {
         if (file == null) Box(modifier = Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) { Text(LocalAppStrings.current.selectFileToPreview, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)) }
         else {
             var previewBitmap by remember(file) { mutableStateOf<Bitmap?>(null) }
-            var textPreview by remember(file) { mutableStateOf<String?>(null) }
+            var codeSnapshot by remember(file) { mutableStateOf<LoadedCodeSnapshot?>(null) }
             var tablePreview by remember(file) { mutableStateOf<List<List<String>>?>(null) }
             var tableError by remember(file) { mutableStateOf<String?>(null) }
             var rich by remember(file) { mutableStateOf<RichPreview?>(null) }
             val ctx = LocalContext.current
             LaunchedEffect(file) {
-                previewBitmap = null; textPreview = null; tablePreview = null; tableError = null; rich = null
+                previewBitmap = null; codeSnapshot = null; tablePreview = null; tableError = null; rich = null
+                val ext = file.extension.lowercase()
+                val useSpecialRich = ext in setOf("svg", "srt", "vtt", "vcf", "ics", "csv")
                 when {
                     isImageFile(file) -> { previewBitmap = loadThumbnail(file, 512); rich = buildMediaFacts(file) }
                     isVideoFile(file) -> { previewBitmap = loadVideoThumbnail(file); rich = buildMediaFacts(file) }
                     isSpreadsheetFile(file) -> {
-                        val ext = file.extension.lowercase()
                         if (ext == "xls") {
                             tableError = "Format .xls biner tidak didukung untuk pratinjau langsung. Buka dengan aplikasi Excel/WPS."
                         } else {
@@ -5669,7 +5760,12 @@ fun PreviewPane(file: File?, cardBg: Color, borderColor: Color, onEditText: (Fil
                             else tableError = "Isi spreadsheet kosong atau gagal dibaca."
                         }
                     }
-                    else -> { val r = buildRichPreview(ctx, file); if (r != null) rich = r else if (isTextFile(file)) textPreview = withContext(Dispatchers.IO) { try { file.bufferedReader().use { r -> val b = CharArray(2000); val n = r.read(b); if (n > 0) String(b, 0, n) else "(Kosong)" } } catch (_: Exception) { "Gagal membaca." } } }
+                    !useSpecialRich && (isCodeOrPlainTextFile(file) || isTextFile(file)) -> {
+                        codeSnapshot = loadCodePreviewSnapshot(file)
+                    }
+                    else -> {
+                        rich = buildRichPreview(ctx, file)
+                    }
                 }
             }
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -5710,8 +5806,8 @@ fun PreviewPane(file: File?, cardBg: Color, borderColor: Color, onEditText: (Fil
                         }
                     }
                     tableError != null -> Text(tableError!!, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+                    codeSnapshot != null -> CodeTextPreviewSection(file, codeSnapshot!!, borderColor) { onEditText(it) }
                     rich != null && rich!!.hasBody -> RichPreviewBody(rich!!, file, borderColor, onEditText)
-                    textPreview != null -> { Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f), shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth()) { Text(textPreview!!, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(8.dp)) }; TextButton(onClick = { onEditText(file) }) { Text(tr("Edit di Built-in Editor"), fontSize = 12.sp) } }
                     else -> Box(modifier = Modifier.fillMaxWidth().height(110.dp), contentAlignment = Alignment.Center) { FileIconOrThumb(file, 56) }
                 }
                 HorizontalDivider(color = borderColor)
@@ -6900,11 +6996,11 @@ fun isImageFile(file: File): Boolean = file.isFile && file.extension.lowercase()
 fun isSpreadsheetFile(file: File): Boolean = file.isFile && file.extension.lowercase() in setOf("xlsx", "xls", "csv")
 fun isVideoFile(file: File): Boolean = file.isFile && file.extension.lowercase() in setOf("mp4", "mkv", "avi", "mov", "webm")
 fun isAudioFile(file: File): Boolean = file.isFile && file.extension.lowercase() in setOf("mp3", "wav", "m4a", "flac", "ogg")
-fun isTextFile(file: File): Boolean = file.isFile && file.extension.lowercase() in setOf(
+fun isTextFile(file: File): Boolean = isCodeOrPlainTextFile(file) || (file.isFile && file.extension.lowercase() in setOf(
     "txt", "md", "markdown", "json", "xml", "kt", "kts", "java", "html", "htm", "xhtml", "css", "js", "ts", "tsx", "jsx", "vue",
     "csv", "log", "ini", "conf", "cfg", "properties", "gradle", "yaml", "yml", "toml", "sh", "bat", "py", "rb",
     "c", "cpp", "h", "hpp", "cs", "go", "rs", "php", "sql", "swift", "dart", "lua", "srt", "vtt", "vcf", "ics", "tex"
-)
+))
 
 suspend fun downloadFromUrl(urlStr: String, dest: File): Boolean = withContext(Dispatchers.IO) {
     val tmp = File(dest.parentFile, dest.name + ".part")

@@ -12,13 +12,14 @@ android {
         minSdk = 26
         targetSdk = 34
         // Otomatis naik tiap build GitHub Actions (1, 2, 3, dst.)
-        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+        versionCode = ciRunNumber ?: 1
         // Sinkronkan versionName dengan tag rilis GitHub (mis. v1.1.4 -> 1.1.4)
         val rawRef = System.getenv("GITHUB_REF_NAME")?.trim().orEmpty()
         val tagVersion = if ((rawRef.startsWith("v") || rawRef.startsWith("V")) && rawRef.length > 1 && rawRef[1].isDigit()) {
             rawRef.substring(1)
         } else null
-        versionName = tagVersion ?: "1.0.${versionCode}"
+        versionName = tagVersion ?: if (ciRunNumber != null) "1.0.${versionCode}" else "1.1.5"
     }
 
     signingConfigs {
@@ -71,6 +72,23 @@ android {
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.14"
     }
+
+    packaging {
+        resources {
+            excludes += setOf(
+                "META-INF/DEPENDENCIES",
+                "META-INF/LICENSE",
+                "META-INF/LICENSE.txt",
+                "META-INF/license.txt",
+                "META-INF/NOTICE",
+                "META-INF/NOTICE.txt",
+                "META-INF/notice.txt",
+                "META-INF/*.SF",
+                "META-INF/*.DSA",
+                "META-INF/*.RSA"
+            )
+        }
+    }
 }
 
 dependencies {
@@ -92,4 +110,7 @@ dependencies {
     implementation("com.caverock:androidsvg-aar:1.4")
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("com.google.android.gms:play-services-auth:21.2.0")
+
+    // Library untuk SMB2/SMB3 Network Share (Windows / macOS / NAS / Samba)
+    implementation("eu.agno3.jcifs:jcifs-ng:2.1.10")
 }

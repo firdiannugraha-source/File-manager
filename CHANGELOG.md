@@ -1,5 +1,19 @@
 # Changelog — FinManager
 
+## v1.1.6
+- **Inline SMB2 / SMB3 Network Share Explorer (`SmbExplorer.kt`):** Akses *Shared Folder* Windows, macOS, Samba, maupun NAS langsung di panel utama FinManager melalui menu **Network (+)** di sidebar (selaras dengan `GoogleDriveExplorerPane`).
+  - Mendukung SMB2 & SMB3 secara bawaan (`jcifs-ng:2.1.10`) ditambah opsi toggle kompatibilitas SMBv1 untuk router USB / NAS lama.
+  - Input fleksibel IP/Host (`192.168.1.x`) maupun path UNC (`\\PC\Share`) dengan *auto-share discovery* saat kolom Share Name dikosongkan (otomatis menyaring `IPC$`, printer, & *named pipe*).
+  - Mendukung mode *Guest* maupun *Username + Password + Domain* dengan enkripsi kredensial **AES-256-GCM via Android Keystore** dan tombol *Tes Koneksi*.
+  - Manajemen file lengkap: browse (*List*/*Grid*), breadcrumb interaktif, filter cepat, buat folder, *rename*, hapus, upload dari penyimpanan lokal, download dengan *progress bar*, serta baca & edit file teks/kode langsung di server SMB.
+  - Opsi **HTTP / File URL** lama tetap dipertahankan lewat tab/chip pilihan protokol di dialog *Tambah Server Jaringan*.
+- **Enhanced Code & Text Preview + Built-in Code Viewer/Editor (`CodeTextPreview.kt`):**
+  - *Theme-aware syntax highlighting* otomatis untuk Dark/Light Mode (Kotlin, Java, Python, JS/TS, JSON dengan auto *pretty-print*, Markdown *Rendered/Raw*, XML/HTML, YAML, TOML/INI/`.env`, SQL, Shell/Dockerfile, dan `.log` dengan highlighting `ERROR`/`WARN`/`INFO`).
+  - Render per-baris berbasis `LazyColumn` agar nomor baris tetap sejajar 100% saat *Word Wrap* aktif dan tetap mulus untuk file panjang.
+  - Mode terpisah **Preview (Read-Only)** & **Edit** agar keyboard tablet tidak menutupi layar saat membaca file, dilengkapi *unsaved changes guard*, **Find & Replace**, ukuran font (`A-`/`A+`), toggle *Word Wrap* & *Line Numbers*, *Copy to Clipboard*, *Quick Coding Bar* (`Tab`, `{}`, `()`, `[]`, `""`, `->`), dan *Status Bar* (`Ln`, `Col`, jumlah baris, ukuran, UTF-8).
+  - Tetap mendukung tulis-balik (`ContentResolver`) untuk file eksternal dari aplikasi lain.
+- **Lokalisasi 4 Bahasa & Perbaikan Build:** Menambahkan terjemahan lengkap **ID / EN / 日本語 / 中文** di `AppStrings.kt` untuk fitur SMB & Code Editor, serta menambahkan aturan *keep/dontwarn* di `proguard-rules.pro` dan `packaging.resources.excludes` di `app/build.gradle.kts` (sudah lolos `:app:assembleDebug` & uji perangkat tablet).
+
 ## v1.1.5
 - **Multi-Bahasa Menyeluruh (ID / EN / 日本語 / 中文):** Menambahkan pilihan bahasa di **Pengaturan** (`Auto / System`, `Indonesia`, `English`, `日本語`, `中文`) yang langsung diterapkan tanpa restart aplikasi—mencakup sidebar, tab, command bar, halaman *This device*, *Quick access*, *Recycle Bin*, *Pengaturan*, daftar pintasan keyboard, `Group by` / `Folder order`, *Command Palette*, menu klik kanan, dialog *Donasi QRIS*, *Google Drive Explorer*, dan popup *Auto-Update*.
 - **Fix ImageViewer Loading Terus-menerus:** Memperbaiki bug gambar tidak mau terbuka (*spinner* berputar terus) dengan `ImageDecoder.ALLOCATOR_SOFTWARE`, state loading eksplisit, serta tampilan fallback dengan info format file dan tombol *Buka di Aplikasi Lain*.

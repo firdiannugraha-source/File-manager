@@ -18,3 +18,8 @@
 -dontwarn jcifs.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.slf4j.**
+
+# FTP Client (commons-net) & Shizuku
+-keep class org.apache.commons.net.** { *; }
+-keep class rikka.shizuku.** { *; }
+-dontwarn org.apache.commons.net.**

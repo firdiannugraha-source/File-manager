@@ -1516,6 +1516,13 @@ fun TabletFilesApp(
     var smbServers by remember { mutableStateOf(loadSmbServers(context)) }
     var activeSmbServer by remember { mutableStateOf<SmbServerConfig?>(null) }
     var editingSmbServer by remember { mutableStateOf<SmbServerConfig?>(null) }
+    var ftpServers by remember { mutableStateOf(loadFtpServers(context)) }
+    var activeFtpServer by remember { mutableStateOf<FtpServerConfig?>(null) }
+    var editingFtpServer by remember { mutableStateOf<FtpServerConfig?>(null) }
+    var showFtpConfigDialog by remember { mutableStateOf(false) }
+    var showWifiServerDialog by remember { mutableStateOf(false) }
+    var pdfViewerTarget by remember { mutableStateOf<File?>(null) }
+    var showShizukuBrowser by remember { mutableStateOf(false) }
     var expandedSidebarPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
     var trashEntries by remember { mutableStateOf(loadTrashEntries(context)) }
 
@@ -2294,6 +2301,7 @@ fun TabletFilesApp(
             isImageFile(file) -> openImageViewer(file, listContext)
             isAudioFile(file) -> audioPlayerTarget = file
             isVideoFile(file) -> videoPlayerTarget = file
+            file.isFile && file.extension.equals("pdf", ignoreCase = true) -> pdfViewerTarget = file
             isTextFile(file) -> openTextEditor(file, startInEditMode = false)
             else -> openFile(context, file)
         }
@@ -2518,6 +2526,23 @@ fun TabletFilesApp(
                     SidebarRow(srv.name, Icons.Rounded.Cloud, Color(0xFF0288D1), false, false, false, cardBg) {
                         serverToBrowse = srv; onItemSelected()
                     }
+                }
+            }
+            ftpServers.forEach { ftp ->
+                Box(modifier = Modifier.fillMaxWidth().padding(start = 16.dp)) {
+                    SidebarRow(ftp.name, Icons.Rounded.SwapHoriz, Color(0xFF0288D1), activeFtpServer?.id == ftp.id, false, false, cardBg) {
+                        activeFtpServer = ftp; onItemSelected()
+                    }
+                }
+            }
+            Box(modifier = Modifier.fillMaxWidth().padding(start = 16.dp)) {
+                SidebarRow("Wi-Fi File Server", Icons.Rounded.Wifi, Color(0xFF2E7D32), WifiFileServerManager.currentState().running, false, false, cardBg) {
+                    showWifiServerDialog = true; onItemSelected()
+                }
+            }
+            Box(modifier = Modifier.fillMaxWidth().padding(start = 16.dp)) {
+                SidebarRow("+ FTP / FTPS", Icons.Rounded.AddLink, Color(0xFF0288D1), false, false, false, cardBg) {
+                    editingFtpServer = null; showFtpConfigDialog = true; onItemSelected()
                 }
             }
 
@@ -2958,6 +2983,9 @@ fun TabletFilesApp(
             compressZipName = if (selNow.size == 1) selNow.first().nameWithoutExtension else "archive"
             showCompressDialog = true
         },
+        PaletteCmd(tr("Akses Android/data & obb (Shizuku)"), "") { showShizukuBrowser = true },
+        PaletteCmd(tr("Wi-Fi File Server (HP ↔ PC)"), "") { showWifiServerDialog = true },
+        PaletteCmd(tr("Tambah Server FTP / FTPS"), "") { editingFtpServer = null; showFtpConfigDialog = true },
         PaletteCmd(tr("Akses Android/data & obb (SAF)"), "") {
             safGrants = loadSafGrants(context)
             if (activeSafGrant == null) {
@@ -3886,7 +3914,8 @@ fun TabletFilesApp(
                                                     activeSafGrant?.let { safPathStack = listOf(it.label to it.uri) }
                                                 }
                                                 showSafBrowserDialog = true
-                                            }
+                                            },
+                                            onOpenShizuku = { showShizukuBrowser = true }
                                         )
                                     }
                                     if (isSearchingDeep || isLoadingAllPhotos) LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
@@ -4490,19 +4519,27 @@ fun TabletFilesApp(
     }
 
     if (showBatchRenameDialog) {
-        AlertDialog(
-            onDismissRequest = { showBatchRenameDialog = false }, title = { Text("Batch Rename (${selectedFiles.size} items)") },
-            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Text("Hasil: ${batchRenamePrefix.ifBlank { "File" }} (1).ext, dst.", fontSize = 12.sp); OutlinedTextField(value = batchRenamePrefix, onValueChange = { batchRenamePrefix = it }, singleLine = true) } },
-            confirmButton = {
-                TextButton(onClick = {
-                    val prefix = batchRenamePrefix.trim().ifEmpty { "File" }.replace(Regex("[\\\\/]"), "_"); val targets = selectedFiles.toList().sortedBy { it.name.lowercase() }; showBatchRenameDialog = false
-                    val renamedPairs = mutableListOf<Pair<File, File>>()
-                    targets.forEachIndexed { idx, file -> val ext = if (!file.isDirectory && file.extension.isNotEmpty()) ".${file.extension}" else ""; val nf = File(file.parentFile, "$prefix (${idx + 1})$ext"); if (!nf.exists() && file.renameTo(nf)) renamedPairs.add(file to nf) }
-                    if (renamedPairs.isNotEmpty()) undoStack = (undoStack + UndoAction.BatchRename(renamedPairs)).takeLast(15); redoStack = emptyList()
-                    Toast.makeText(context, "${renamedPairs.size} file di-rename (Ctrl+Z untuk Undo)", Toast.LENGTH_SHORT).show(); selectedFiles = emptySet(); refreshTrigger++
-                }) { Text(tr("Rename All")) }
-            },
-            dismissButton = { TextButton(onClick = { showBatchRenameDialog = false }) { Text(tr("Batal")) } }
+        AdvancedBatchRenameDialog(
+            targets = selectedFiles.toList(),
+            onDismiss = { showBatchRenameDialog = false },
+            onApply = { renamedPairs ->
+                showBatchRenameDialog = false
+                if (renamedPairs.isNotEmpty()) {
+                    undoStack = (undoStack + UndoAction.BatchRename(renamedPairs)).takeLast(15)
+                    redoStack = emptyList()
+                    renamedPairs.forEach { (oldF, newF) ->
+                        fileTags[oldF.absolutePath]?.let { tg ->
+                            fileTags[newF.absolutePath] = tg
+                            fileTags.remove(oldF.absolutePath)
+                        }
+                    }
+                    saveFileTags(context, fileTags)
+                    tagVersion++
+                }
+                Toast.makeText(context, "${renamedPairs.size} file di-rename (Ctrl+Z untuk Undo)", Toast.LENGTH_SHORT).show()
+                selectedFiles = emptySet()
+                refreshTrigger++
+            }
         )
     }
 
@@ -4642,6 +4679,8 @@ fun TabletFilesApp(
             onSetupOrChangePin = { showSetupPinDialog = true },
             onOpenVault = { showSettings = false; requestOpenVault() },
             onOpenSafBrowser = { showSettings = false; safGrants = loadSafGrants(context); if (activeSafGrant == null) { activeSafGrant = safGrants.firstOrNull(); activeSafGrant?.let { safPathStack = listOf(it.label to it.uri) } }; showSafBrowserDialog = true },
+            onOpenShizukuBrowser = { showSettings = false; showShizukuBrowser = true },
+            onOpenWifiServer = { showSettings = false; showWifiServerDialog = true },
             shizukuInstalled = shizukuInstalled,
             bindings = keyBindings,
             onRebind = { captureError = null; capturingAction = it },
@@ -5141,6 +5180,71 @@ fun TabletFilesApp(
                     true
                 } else false
             }
+        )
+    }
+
+    if (showWifiServerDialog) {
+        val curDir = if (!activeTab.isHome && !activeTab.isRecycleBin && !activeTab.isThisDevice && !isRestrictedAndroidPath(activeTab.dir)) activeTab.dir else null
+        WifiFileServerDialog(
+            context = context,
+            defaultRootDir = rootDir,
+            currentDir = curDir,
+            onDismiss = { showWifiServerDialog = false; refreshTrigger++ }
+        )
+    }
+
+    if (showFtpConfigDialog) {
+        FtpServerConfigDialog(
+            editing = editingFtpServer,
+            onDismiss = { showFtpConfigDialog = false; editingFtpServer = null },
+            onSave = { cfg ->
+                val exists = ftpServers.any { it.id == cfg.id }
+                ftpServers = if (exists) ftpServers.map { if (it.id == cfg.id) cfg else it } else ftpServers + cfg
+                saveFtpServers(context, ftpServers)
+                showFtpConfigDialog = false
+                editingFtpServer = null
+                activeFtpServer = cfg
+            }
+        )
+    }
+
+    activeFtpServer?.let { srv ->
+        val localDest = if (!activeTab.isHome && !activeTab.isRecycleBin && !activeTab.isThisDevice && !isRestrictedAndroidPath(activeTab.dir)) activeTab.dir else File(rootDir, "Download").apply { mkdirs() }
+        FtpExplorerDialog(
+            server = srv,
+            localDestDir = localDest,
+            onEditServer = { editingFtpServer = srv; showFtpConfigDialog = true },
+            onDeleteServer = {
+                ftpServers = ftpServers.filter { it.id != srv.id }
+                saveFtpServers(context, ftpServers)
+                activeFtpServer = null
+            },
+            onDownloadDone = { refreshTrigger++ },
+            onOpenDownloaded = { f -> openFileSmart(f, listOf(f)) },
+            onDismiss = { activeFtpServer = null }
+        )
+    }
+
+    pdfViewerTarget?.let { pdf ->
+        PdfViewerDialog(
+            context = context,
+            pdfFile = pdf,
+            onShare = { shareFile(it) },
+            onOpenExternal = { openFile(context, it) },
+            onDismiss = { pdfViewerTarget = null }
+        )
+    }
+
+    if (showShizukuBrowser) {
+        val localDest = if (!activeTab.isHome && !activeTab.isRecycleBin && !activeTab.isThisDevice && !isRestrictedAndroidPath(activeTab.dir)) activeTab.dir else File(rootDir, "Download").apply { mkdirs() }
+        val initPath = if (isRestrictedAndroidPath(activeTab.dir)) activeTab.dir.absolutePath else "/storage/emulated/0/Android/data"
+        ShizukuBrowserDialog(
+            context = context,
+            initialPath = initPath,
+            localDestDir = localDest,
+            onOpenLocalTemp = { f -> openFileSmart(f, listOf(f)) },
+            onCopyDone = { refreshTrigger++ },
+            onDismiss = { showShizukuBrowser = false }
         )
     }
 }
@@ -6559,6 +6663,8 @@ fun SettingsDialog(
     onSetupOrChangePin: () -> Unit,
     onOpenVault: () -> Unit,
     onOpenSafBrowser: () -> Unit,
+    onOpenShizukuBrowser: () -> Unit = {},
+    onOpenWifiServer: () -> Unit = {},
     appLanguage: AppLanguage = AppLanguage.SYSTEM,
     onAppLanguageChange: (AppLanguage) -> Unit = {},
     installedVersion: String = "1.0",
@@ -6623,12 +6729,18 @@ fun SettingsDialog(
                             OutlinedButton(onClick = onOpenVault) {
                                 Text(s.setOpenVault, fontSize = 12.sp)
                             }
+                            OutlinedButton(onClick = onOpenShizukuBrowser) {
+                                Text("Shizuku Explorer", fontSize = 12.sp)
+                            }
                             OutlinedButton(onClick = onOpenSafBrowser) {
                                 Text(s.setSafBrowser, fontSize = 12.sp)
                             }
+                            OutlinedButton(onClick = onOpenWifiServer) {
+                                Text("Wi-Fi Server", fontSize = 12.sp)
+                            }
                         }
                         Text(
-                            if (shizukuInstalled) s.setShizukuDetected
+                            if (shizukuInstalled) "Shizuku terdeteksi dan siap dihubungkan lewat tombol Shizuku Explorer di atas."
                             else s.setSafInfo,
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),

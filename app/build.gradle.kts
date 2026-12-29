@@ -113,4 +113,11 @@ dependencies {
 
     // Library untuk SMB2/SMB3 Network Share (Windows / macOS / NAS / Samba)
     implementation("eu.agno3.jcifs:jcifs-ng:2.1.10")
+
+    // Library untuk FTP / FTPS client
+    implementation("commons-net:commons-net:3.11.1")
+
+    // Shizuku full integration (Android/data & Android/obb di Android 11–16)
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
 }

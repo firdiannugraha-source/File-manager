@@ -340,7 +340,8 @@ fun RestrictedFolderBanner(
     shizukuInstalled: Boolean,
     onRequestSaf: () -> Unit,
     onRequestByPackage: () -> Unit,
-    onOpenSafBrowser: () -> Unit
+    onOpenSafBrowser: () -> Unit,
+    onOpenShizuku: (() -> Unit)? = null
 ) {
     Surface(
         shape = RoundedCornerShape(10.dp),
@@ -361,20 +362,26 @@ fun RestrictedFolderBanner(
                 )
             }
             Text(
-                "Android memblokir akses langsung ke Android/$targetBucket meski izin 'Semua file' aktif. Gunakan Storage Access Framework (SAF) untuk memberi akses per-folder atau per-paket aplikasi.",
+                "Android memblokir akses langsung ke Android/$targetBucket meski izin 'Semua file' aktif. Gunakan Shizuku (disarankan untuk Android 14+/One UI) atau Storage Access Framework (SAF).",
                 fontSize = 11.sp,
                 color = Color(0xFF5D4037)
             )
-            if (shizukuInstalled) {
-                Text(
-                    "Info: Shizuku terdeteksi di perangkat ini. Integrasi penuh Shizuku AIDL belum diaktifkan; gunakan akses SAF di bawah.",
-                    fontSize = 10.sp,
-                    color = Color(0xFF6D4C41)
-                )
-            }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (onOpenShizuku != null) {
+                    item {
+                        Button(
+                            onClick = onOpenShizuku,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7B1FA2)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Rounded.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (shizukuInstalled) "Buka via Shizuku" else "Akses Shizuku", fontSize = 11.sp)
+                        }
+                    }
+                }
                 item {
-                    Button(
+                    OutlinedButton(
                         onClick = onRequestSaf,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {
@@ -388,7 +395,7 @@ fun RestrictedFolderBanner(
                         onClick = onRequestByPackage,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {
-                        Text("Pilih Nama Paket (Android 13/14+)", fontSize = 11.sp)
+                        Text("Pilih Nama Paket", fontSize = 11.sp)
                     }
                 }
                 if (grantCount > 0) {
@@ -397,7 +404,7 @@ fun RestrictedFolderBanner(
                             onClick = onOpenSafBrowser,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
-                            Text("Buka Browser SAF ($grantCount)", fontSize = 11.sp)
+                            Text("Browser SAF ($grantCount)", fontSize = 11.sp)
                         }
                     }
                 }
